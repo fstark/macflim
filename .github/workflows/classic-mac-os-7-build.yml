@@ -76,8 +76,11 @@ jobs:
         
         # Build macunpack tool
         git clone --depth 1 https://github.com/fstark/macutils.git macutils-src
+        # macutils is K&R C: modern gcc defaults to C23, so force gnu89.
+        # makecrc is built with a hard-coded 'cc', so prebuild it.
+        (cd macutils-src/crc && gcc -std=gnu89 -O -o makecrc makecrc.c)
         cd macutils-src/macunpack
-        make
+        make CF=-std=gnu89
         cp macunpack ../../release/macunpack
         chmod +x ../../release/macunpack
         cd ../..
