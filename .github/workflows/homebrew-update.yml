@@ -85,8 +85,9 @@ jobs:
     steps:
     - name: Install from Homebrew tap
       run: |
-        brew tap fstark/macflim
-        brew install flimmaker
+        # Homebrew 7 requires trust for third-party taps: the fully
+        # qualified name trusts the tap, as users install it.
+        brew install fstark/macflim/flimmaker
     
     - name: Verify installation
       run: |
