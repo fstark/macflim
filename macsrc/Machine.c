@@ -179,13 +179,15 @@ Boolean MachineIsPlusOrEarlier( void )
 		
 		if (err==noErr)
 		{
-			//	Mac Plus = envMacPlus (4)
-			//	Mac SE = envSE (5)
-			//	Anything <= 5 is Plus or earlier
-			return theEnvRec.machineType <= 5;
+			//	Only 512Ke, Plus and SE (envMacPlus is 2, envSE is 3).
+			//	Mac II/IIx (4/5) and models SysEnvirons does not know
+			//	(envMachUnknown, 0: Classic II, LC, PowerBooks...)
+			//	don't have the Plus sound buffer.
+			return theEnvRec.machineType >= env512KE
+				&& theEnvRec.machineType <= envSE;
 		}
 	}
 	
-	//	If we can't determine, assume it's old hardware
-	return TRUE;
+	//	If we can't determine, use the Sound Manager, which works everywhere
+	return FALSE;
 }

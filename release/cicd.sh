@@ -428,6 +428,10 @@ if [ -z "$CICD_INTERACTIVE" ]; then
         echo ""
         echo "Copying binaries to Release build disk..."
         
+        # THINK C sets the minimum memory to the partition size (4000K,
+        # for multi-hour flims): lower it so 4 MB Macs can launch MacFlim
+        python3 set_size.py "./MacFlim.tmp" 1200
+
         # Mount release build disk once and copy all binaries
         hmount "$RELEASE_BUILD_DISK"
         

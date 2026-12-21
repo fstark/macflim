@@ -142,6 +142,11 @@ struct Playback
 void PlaybackVBLInit( struct Playback *playback );
 void PlaybackSoundInit( struct Playback *playback );
 void PlaybackVBLSoundInit( struct Playback *playback );
+#ifndef MINI_PLAYER
+	//	Sound Manager double buffer, for Macs where the Sound Driver is emulated
+Boolean PlaybackSoundManagerAvailable( void );
+void PlaybackSoundManagerInit( struct Playback *playback );
+#endif
 
 extern struct Playback gPlayback;
 

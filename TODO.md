@@ -19,11 +19,13 @@ Defining these as named constants (e.g. `constexpr size_t kMacScreenW = 512`) in
 
 `main` is `v2.0.19` + ~100 commits. `v2.0.20` was cut from a side branch (ffmpeg 9 backport + CI fixes) and is not an ancestor of `main`. The next release from `main` is `v2.1.0` (new loop marker in the file format, `--loop`). `flimplayer` and `flimstreamer` are work in progress and not part of it (`make tools`).
 
-Done: `make release` builds only `flimmaker`; `macsrc/` and `MacFlim Source Code.dsk` are in sync (`macsrc/todsk.sh` copies sources to the disk, `doit.sh` back); the XCMD project builds again (`Playback VBL Sound.c` was missing since January); loop marker in the initial frame type (bit 15), set by `--loop` or `flimmaker FILE.flim --set-loop true`, and the player only loops seamlessly on marked flims (tested in Mini vMac). Existing looping demos need `--set-loop true` once, or a re-encode, which also gives an exact loop. Crash on flims over 32 KB on a wider screen (16-bit table index in `UnpackZ32_all`, since 2.0.2) fixed and tested on a 1024x768 Mac II (#64).
+Done: `make release` builds only `flimmaker`; `macsrc/` and `MacFlim Source Code.dsk` are in sync (`macsrc/todsk.sh` copies sources to the disk, `doit.sh` back); the XCMD project builds again (`Playback VBL Sound.c` was missing since January); loop marker in the initial frame type (bit 15), set by `--loop` or `flimmaker FILE.flim --set-loop true`, and the player only loops seamlessly on marked flims (tested in Mini vMac). Existing looping demos need `--set-loop true` once, or a re-encode, which also gives an exact loop. Crash on flims over 32 KB on a wider screen (16-bit table index in `UnpackZ32_all`, since 2.0.2) fixed and tested on a 1024x768 Mac II (#64). Sound crackles on Macs with a sound chip (Mac II, LC, Classic II/Performa, PowerBooks): the player now uses the Sound Manager double buffer there, tested on a Performa 200 (#66, probably #55). The minimum memory is lowered to 1200K at build time (`release/set_size.py`); the 4000K partition stays the preferred size, for multi-hour flims.
 
-- **Test Mini MacFlim on a 128K/512K Mac** with a flim that has an initial frame: reading it needs about 42 KB at once.
 - **Artifact at the loop point** (short pause at low byte rates, image change at `se30`): needs a two-pass encoding and an encoder refactoring, planned after v2.1.0 (#61).
-- **`ApplyPlay` clears the screen before the zoom-in animation**, instead of after. Possibly unintended.
+- **`ApplyPlay` clears the screen before the zoom-in animation**, instead of after (#68).
+- **Real-hardware tests on all compact Macs** (planned by Fred): Sound Driver, Plus DMA and double-buffer sound, Mini MacFlim on 128K/512K with an initial frame.
+- **Mini MacFlim and the XCMD still use the Sound Driver**, so they still crackle on Macs with a sound chip.
+- **The four playback callbacks duplicate their frame and block logic** (#67), after v2.1.0.
 - **`tests/run_tests.sh` has no `macos-arm64` reference**, so on Apple Silicon it is only a smoke test (`make test-reference`).
 - **`flimmaker` only reads yuv420p video** (GIFs, for instance, must be converted first). It now says so instead of crashing.
 - **Cleanup:** `NOTES.md` and the last line of `doit.sh` hold machine-specific paths; `release/README.md` still uses v2.0.19 as the tag example.
