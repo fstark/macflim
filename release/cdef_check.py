@@ -50,7 +50,8 @@ class ToolError(Exception):
 def hfs(*args, check=True):
     r = subprocess.run(args, capture_output=True)
     if check and r.returncode != 0:
-        raise ToolError(f"{' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
+        shown = " ".join(a.decode("mac_roman") if isinstance(a, bytes) else a for a in args)
+        raise ToolError(f"{shown}: {r.stderr.decode(errors='replace').strip()}")
     return r
 
 
@@ -63,14 +64,22 @@ def mount(path):
     raise ToolError(f"cannot mount {path} as an HFS volume")
 
 
-def list_files(directory=":"):
-    """All files (invisible ones included) under an HFS directory."""
-    out = hfs("hls", "-a", "-1", "-F", directory).stdout.decode("mac_roman")
+def list_files(directory=b":"):
+    """All files (invisible ones included) under an HFS directory.
+
+    Paths are raw Mac Roman bytes: decoding them would mangle names
+    such as "Netscape Navigator™ 2.01 Folder" when passed back to hfsutils.
+    """
+    out = hfs("hls", "-a", "-1", "-F", directory).stdout
     for name in out.splitlines():
-        if name.endswith(":"):
+        if name.endswith(b":"):
             yield from list_files(directory + name)
         else:
-            yield directory + name.rstrip("*")  # -F marks applications with '*'
+            yield directory + name.rstrip(b"*")  # -F marks applications with '*'
+
+
+def display(hfs_path):
+    return hfs_path.decode("mac_roman")
 
 
 def read_forks(hfs_path, tmpdir):
@@ -119,11 +128,11 @@ def scan_mounted(tmpdir):
         forks = read_forks(path, tmpdir)
         if forks is None:
             continue
-        manifest[path] = hashlib.sha1(forks[0] + b"\0" + forks[1]).hexdigest()
-        if path.split(":")[-1] == "Desktop":
+        manifest[display(path)] = hashlib.sha1(forks[0] + b"\0" + forks[1]).hexdigest()
+        if path.split(b":")[-1] == b"Desktop":
             code = sorted(resource_types(forks[1]) & CODE_TYPES)
             if code:
-                findings.append(f"{path} contains code resources: {', '.join(code)}")
+                findings.append(f"{display(path)} contains code resources: {', '.join(code)}")
     return findings, manifest
 
 

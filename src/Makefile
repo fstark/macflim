@@ -40,13 +40,16 @@ CXXFLAGS += -Wall -Werror -Wno-deprecated-declarations -Wextra -std=c++2a -DVERS
 # Default compile target
 all: release
 
-.PHONY: all debug release test test-reference clean coverage coverage-clean format flimplayer flimstreamer
+.PHONY: all debug release tools test test-reference clean coverage coverage-clean format flimplayer flimstreamer
 
 debug: CXXFLAGS += -O0 -g -fsanitize=undefined
 release: CXXFLAGS += -O3
 
-debug: $(TARGET) flimplayer flimstreamer
-release: $(TARGET) flimplayer flimstreamer
+debug: $(TARGET)
+release: $(TARGET)
+
+# Work in progress, not part of releases (need SDL2 and POSIX sockets)
+tools: flimplayer flimstreamer
 
 test: release unit_tests
 	./unit_tests
