@@ -264,3 +264,242 @@ void PlaybackSoundInit( struct Playback *playback )
 	playback->resume = Resume;
 	playback->dispos = Dispos;
 }
+
+#ifndef MINI_PLAYER
+
+//	-------------------------------------------------------------------
+//	Playback with the Sound Manager double buffer
+//	-------------------------------------------------------------------
+//	On Macs with the Apple Sound Chip (Mac II, SE/30, LC, Classic II,
+//	PowerBooks...), the Sound Driver used above is emulated by the
+//	Sound Manager, which starts and stops a sound at each write: one
+//	click per frame. SndPlayDoubleBuffer plays continuously instead.
+//	Each callback plays one tick (370 samples) and, on the first tick
+//	of a frame, draws the frame. Frames of several ticks get their
+//	sound one tick at a time.
+//	-------------------------------------------------------------------
+
+#include <GestaltEqu.h>
+
+#define kTickSamples 370
+
+static SndChannelPtr sChannel;
+static SndDoubleBufferHeader sHeader;
+static short sTick;			//	Tick played in the current frame
+
+//	-------------------------------------------------------------------
+//	TRUE if the Sound Manager can play double buffers and the Sound
+//	Driver is emulated (Apple Sound Chip, or Sound Manager 3, which
+//	needs a 68020)
+//	-------------------------------------------------------------------
+
+Boolean PlaybackSoundManagerAvailable( void )
+{
+	long response;
+	NumVersion version;
+	unsigned char major;
+
+	if (MachineIsMinimal())
+		return FALSE;
+
+		//	_SoundDispatch is needed for anything Sound Manager 2
+	if (NGetTrapAddress( 0xA800, ToolTrap )==NGetTrapAddress( 0xA89F, ToolTrap ))
+		return FALSE;
+
+	version = SndSoundManagerVersion();
+	major = *(unsigned char *)&version;
+	if (major<2)
+		return FALSE;
+
+	if (major>=3)
+		return TRUE;
+
+	if (Gestalt( gestaltHardwareAttr, &response )==noErr
+		&& (response & (1L<<gestaltHasASC)))
+		return TRUE;
+
+	return FALSE;
+}
+
+//	-------------------------------------------------------------------
+
+static void FillSilence( SndDoubleBufferPtr buf )
+{
+	register unsigned char *p = (unsigned char *)buf->dbSoundData;
+	register short i;
+	for (i=0;i!=kTickSamples;i++)
+		*p++ = 128;
+}
+
+//	-------------------------------------------------------------------
+//	Called by the Sound Manager when a buffer needs filling
+//	-------------------------------------------------------------------
+
+static pascal void DoubleBack( SndChannelPtr chan, SndDoubleBufferPtr buf )
+{
+		//	Find globals for A5
+	asm
+	{
+		move.l a5, -(a7)
+		move.l 0x904, a5
+	}
+
+	RestoreMouse();
+
+	buf->dbNumFrames = kTickSamples;
+	buf->dbFlags |= dbBufferReady;
+
+	if (gDebug)
+	{
+		ScreenLogHome( gScreen );
+		ScreenLog( gScreen, "  SM-SND %ld/%ld BUF=%ld", FreeMem(), MachineGetMemory(), BufferGetSize() );
+	}
+
+		//	Request to stop: this is the last buffer
+	if (gState==stopRequestedState)
+	{
+		gState = stoppedState;
+		FillSilence( buf );
+		buf->dbFlags |= dbLastBuffer;
+		goto end;
+	}
+
+	if (gState==pauseRequestedState)
+		gState = pausedState;
+
+	if (gState==pausedState || gInter==1)
+	{
+		if (gInter==1)
+			gReentryCount++;
+		FillSilence( buf );
+		goto end;
+	}
+
+		//	First tick of a frame: get the frame and draw it
+	if (sTick==0)
+	{
+		if (gPlaybackBlock->frames_left==0)
+		{
+				//	Last block done
+			if (GetOtherBlock( gPlaybackBlock )->status==blockClosed)
+			{
+				gPlaybackBlock->status = blockPlayed;
+				FillSilence( buf );		//	Keep going, so the main loop can stop us
+				goto end;
+			}
+
+			if (GetOtherBlock( gPlaybackBlock )->status==blockReady)
+			{
+				gPlaybackBlock->status = blockPlayed;
+				gPlaybackBlock = GetOtherBlock( gPlaybackBlock );
+				gPlaybackBlock->status = blockPlaying;
+			}
+			else
+			{
+					//	Next block not read yet
+				gStalledTicks++;
+				FillSilence( buf );
+				goto end;
+			}
+		}
+
+		gInter++;
+		gPlayedFrames++;
+		ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
+		gInter--;
+	}
+
+		//	One tick of the frame sound
+	if ((Ptr)gPlaybackBlock->sound==(Ptr)gPlaybackBlock->video || gMuted)
+		FillSilence( buf );
+	else
+		BlockMove( gPlaybackBlock->sound->data+6+(long)sTick*kTickSamples,
+				   buf->dbSoundData, kTickSamples );
+
+		//	Last tick of the frame: move to the next frame
+	if (++sTick>=gPlaybackBlock->ticks)
+	{
+		sTick = 0;
+		gPlaybackBlock->frames_left--;
+		if (gPlaybackBlock->frames_left!=0)
+		{
+			gPlaybackBlock->sound = NextDataPtrS( gPlaybackBlock->video );
+			gPlaybackBlock->ticks = ((short *)gPlaybackBlock->sound)[-1];
+			gPlaybackBlock->video = NextDataPtrV( gPlaybackBlock->sound );
+		}
+	}
+
+end:
+
+	DrawMouse();
+
+		//	Restore previous A5
+	asm
+	{
+		move.l (a7)+, a5
+	}
+}
+
+//	-------------------------------------------------------------------
+//	Starts playing silence (paused state), with two one-tick buffers
+//	-------------------------------------------------------------------
+
+static void SMInit( void )
+{
+	OSErr err;
+	short i;
+
+	sChannel = NULL;
+	err = SndNewChannel( &sChannel, sampledSynth, initMono, NULL );
+	assert( err==noErr, "SndNewChannel failed" );
+
+	sHeader.dbhNumChannels = 1;
+	sHeader.dbhSampleSize = 8;
+	sHeader.dbhCompressionID = 0;
+	sHeader.dbhPacketSize = 0;
+	sHeader.dbhSampleRate = rate22khz;
+	sHeader.dbhDoubleBack = DoubleBack;
+
+	for (i=0;i!=2;i++)
+	{
+		sHeader.dbhBufferPtr[i] = (SndDoubleBufferPtr)MyNewPtr( sizeof(SndDoubleBuffer)+kTickSamples );
+		assert( sHeader.dbhBufferPtr[i]!=NULL, "Double buffer allocation failed" );
+		sHeader.dbhBufferPtr[i]->dbNumFrames = kTickSamples;
+		sHeader.dbhBufferPtr[i]->dbFlags = dbBufferReady;
+		FillSilence( sHeader.dbhBufferPtr[i] );
+	}
+
+	sTick = 0;
+	gState = pausedState;
+
+	err = SndPlayDoubleBuffer( sChannel, &sHeader );
+	assert( err==noErr, "SndPlayDoubleBuffer failed" );
+}
+
+//	-------------------------------------------------------------------
+
+static void SMResume( void )
+{
+	gState = pausedState;
+}
+
+//	-------------------------------------------------------------------
+
+static void SMDispos( void )
+{
+	SndDisposeChannel( sChannel, TRUE );
+	sChannel = NULL;
+	MyDisposPtr( (Ptr)sHeader.dbhBufferPtr[0] );
+	MyDisposPtr( (Ptr)sHeader.dbhBufferPtr[1] );
+}
+
+//	-------------------------------------------------------------------
+
+void PlaybackSoundManagerInit( struct Playback *playback )
+{
+	playback->init = SMInit;
+	playback->resume = SMResume;
+	playback->dispos = SMDispos;
+}
+
+#endif
