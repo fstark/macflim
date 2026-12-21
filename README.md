@@ -20,7 +20,7 @@ And you can join the [Discord server](https://discord.gg/9rVDSw2D4N) if you need
 
 New in 2.1.0:
 
-* **No more crackling sound on Macs with a sound chip.** On the Mac II family, SE/30, LC, Classic II and Performa, and PowerBooks, the sound was played through an emulation of the original Sound Driver, which clicked at every frame. MacFlim now uses the Sound Manager there, and the sound is clean (tested on a Performa 200). The Mini MacFlim player and the HyperCard XCMD are not updated yet.
+* **No more crackling sound with Sound Manager 3.** Sound Manager 3 (part of System 7.5 and later, and often installed as an extension on System 7.0 and 7.1, on 68020 and later Macs) plays the original Sound Driver MacFlim uses through an emulation that clicks at every frame. When Sound Manager 3 is present, MacFlim now uses the Sound Manager directly, and the sound is clean (tested on a Performa 200). Macs with an older Sound Manager keep the Sound Driver, which works fine with it. The Mini MacFlim player and the HyperCard XCMD are not updated yet.
 
 * **Seamless loops.** A flim encoded with ``--loop`` ends exactly on its first image and is marked as a loop point: with *Loop* on and a single flim selected, it loops forever without a pause or a black screen. An existing flim can be marked with ``flimmaker FILE.flim --set-loop true``.
 
