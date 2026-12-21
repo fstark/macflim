@@ -64,17 +64,27 @@ static constexpr std::string_view usage_help_text = R"(Usage
     --filters FILTERS           : specifies a set of filters to be applied on grayscale after resizing, but before dithering
     --codec CODEC               : adds a specific codec to the encoding. The first --codec parameter clears the profile codec list
     --initial-frame MODE        : initial frame generation: 'false'=none, 'optional'=backwards compatible (default), 'true'=required
-    --loop BOOLEAN              : add trailing frames for perfect loop (default false, requires initial frame)
+    --loop BOOLEAN              : add trailing frames for perfect loop (default false, implies '--initial-frame true').
+      The initial frame is marked as loop point, so players can loop the flim seamlessly
 
   Misc options:
     --watermark STRING          : adds the string to the upper left corner of the generated flim for identification purposes.
       use 'auto' to use the encoding parameters as watermark
     --debug BOOLEAN             : enables various debug options
+
+{} FILE.flim [OPTIONS ...]
+  Displays the content of a flim file.
+    --info                      : displays the info component
+    --toc                       : displays the table of contents
+    --poster [FILE]             : extracts the poster as pgm (default 'out.pgm')
+    --initial [FILE]            : extracts the initial frame as pgm (default 'out.pgm')
+    --frame N [--raw]           : dumps frame N
+    --set-loop BOOLEAN          : marks the initial frame as loop point (or not), modifying the file
 )";
 
 void print_usage_to_stream(std::ostream &out, const std::string &name)
 {
-    out << std::format(usage_help_text, name);
+    out << std::format(usage_help_text, name, name);
 
     out << std::format("\nList of profiles names for the --profile option (default 'se30'):\n");
     for (auto n : {"128k", "512k", "xl", "plus", "se", "portable", "se30", "perfect"})

@@ -62,7 +62,7 @@ class flimcompressor
   private:
     void generate_initial_frame(const grayscale &first_image, grayscale &previous, initial_frame_mode initial_mode,
                                 const dithering_parameters &dp, bool &process_first_image);
-    void add_trailing_loop_frames(compressor_helper &ch, const grayscale &first_image);
+    void add_trailing_loop_frames(compressor_helper &ch, const bitmap &initial);
 };
 
 } // namespace macflim

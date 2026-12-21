@@ -146,11 +146,29 @@ struct FlimInfo
 struct FlimInfo *FlimGetInfo( FlimPtr flim );
 
 //	-------------------------------------------------------------------
+//	The initial framebuffer stream starts with a 2-byte type:
+//	bits 0-14 are the pixel format, bit 15 tells that the flim ends
+//	on this image (loop point), so it can loop without clearing.
+//	-------------------------------------------------------------------
+
+#define kFlimInitialFormatMask	0x7FFF
+#define kFlimInitialFormatRaw	0x0000	//	1-bit packed rows (rowBytes = width/8)
+#define kFlimInitialLoopPoint	0x8000
+
+//	-------------------------------------------------------------------
 //	Returns TRUE if flim contains an initial framebuffer stream.
 //	O(1) metadata check only: no I/O and no allocation.
 //	-------------------------------------------------------------------
 
 Boolean FlimHasInitialFrame( FlimPtr flim );
+
+//	-------------------------------------------------------------------
+//	Returns TRUE if the flim ends on its initial frame, in a format
+//	this player can display: it can then loop seamlessly.
+//	O(1): the type is read when the flim is opened.
+//	-------------------------------------------------------------------
+
+Boolean FlimIsLoopPoint( FlimPtr flim );
 
 //	-------------------------------------------------------------------
 //	Reads optional initial framebuffer stream.

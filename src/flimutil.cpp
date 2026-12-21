@@ -10,9 +10,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -36,6 +38,10 @@ static void print_summary(const flim &fl)
         auto &c = fl.component(i);
         std::cout << std::format("{:<6}  {:<10}  {:<10}  {:<10}\n", i, c.type_name(), c.offset, c.size);
     }
+
+    if (auto type = fl.initial_type())
+        std::cout << std::format("\nInitial frame: format {}, loop point: {}\n", *type & initial_format_mask,
+                                 (*type & initial_loop_point) ? "yes" : "no");
 }
 
 static void print_info(const flim &fl)
@@ -263,7 +269,12 @@ static bool extract_initial(const flim &fl, const std::string &outpath)
         return false;
     }
     const uint8_t *p = data->data();
-    /*uint16_t type =*/read2(p); //  0x00 = bitmap
+    uint16_t type = read2(p);
+    if ((type & initial_format_mask) != initial_format_raw)
+    {
+        std::cerr << std::format("Unsupported initial frame format {}\n", type & initial_format_mask);
+        return false;
+    }
     uint16_t width = read2(p);
     uint16_t height = read2(p);
 
@@ -275,6 +286,21 @@ static bool extract_initial(const flim &fl, const std::string &outpath)
     return true;
 }
 
+//  Marks (or unmarks) the initial frame of a flim file as loop point, in place
+static void set_loop_point(flim &fl, const std::string &path, bool loop_point)
+{
+    fl.set_initial_loop_point(loop_point);
+
+    //  Write a copy first, so a failure cannot leave a truncated flim
+    std::string temp_path = path + ".tmp";
+    {
+        file_handle f(temp_path, "wb");
+        fl.write(f);
+    }
+    std::filesystem::rename(temp_path, path);
+    std::clog << std::format("Initial frame {} as loop point\n", loop_point ? "marked" : "unmarked");
+}
+
 struct flimutil_options
 {
     bool show_info = false;
@@ -283,6 +309,7 @@ struct flimutil_options
     std::string initial_outpath;
     int frame_number = -1;
     bool raw = false;
+    std::optional<bool> set_loop;
 };
 
 using flimutil_flag_handler = std::function<void(arg_iterator &, flimutil_options &)>;
@@ -299,6 +326,15 @@ static const std::unordered_map<std::string_view, flimutil_flag_handler> &flimut
          { opts.initial_outpath = std::string(args.optional_value("out.pgm")); }},
         {"--frame", [](arg_iterator &args, flimutil_options &opts)
          { opts.frame_number = std::stoi(std::string(args.next_value())); }},
+        {"--set-loop",
+         [](arg_iterator &args, flimutil_options &opts)
+         {
+             //  Strict: this option modifies the file
+             auto value = args.next_value();
+             if (value != "true" && value != "false")
+                 throw config_error("Invalid value, use 'true' or 'false'", std::format("--set-loop {}", value));
+             opts.set_loop = value == "true";
+         }},
     };
     return table;
 }
@@ -344,9 +380,14 @@ int flimutil_main(int argc, char **argv)
 
         auto opts = parse_flimutil_args(argc, argv);
 
-        file_handle f(path, "rb");
         flim fl;
-        fl.read(f);
+        {
+            file_handle f(path, "rb");
+            fl.read(f);
+        }
+
+        if (opts.set_loop)
+            set_loop_point(fl, path, *opts.set_loop);
 
         print_summary(fl);
         execute_flimutil_options(fl, opts);

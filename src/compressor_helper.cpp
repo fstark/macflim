@@ -40,8 +40,11 @@ double compressor_helper::add(const grayscale &source)
     subtitle_burner_.burn_into(dest, in_fr_ / fps_);
 
     //  True B&W packed image
-    bitmap fb{dest};
+    return add_exact(bitmap{dest});
+}
 
+double compressor_helper::add_exact(const bitmap &fb)
+{
     //  Let's see how many ticks we have to display this image
     in_fr_++;
     size_t next_tick = ticks_from_frame(in_fr_, fps_);

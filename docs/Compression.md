@@ -43,12 +43,16 @@ Raw bitmap data, 128×86 pixels.
 
 ### 0x04: initial frame
 
-    2 bytes: type tag (0x00)
+    2 bytes: type
+             bits 0-14: pixel format (0x0000 = raw 1-bit bitmap, width/8 bytes per row)
+             bit 15:    loop point (0x8000): the flim ends on this image
     2 bytes: width
     2 bytes: height
-    Raw bitmap bytes
+    Pixels, in the given format
 
-Used to initialize the framebuffer before playback (for looping or seeking).
+Used to initialize the framebuffer before playback. `flimmaker --loop` sets the loop point: the flim then ends on its initial frame, and a player can loop it seamlessly, without clearing the screen. Without the loop point, the initial frame is shown once, at the start of playback. `flimmaker FILE.flim --set-loop true|false` changes the loop point of an existing flim.
+
+Players that do not know a format must ignore the initial frame. Players before v2.1 ignore this component entirely.
 
 ## Definitions
 

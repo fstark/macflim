@@ -77,6 +77,8 @@ struct FlimRec
 	
 	struct FlimInfo info;
 
+	unsigned short initialType;	//	Type of the initial frame stream, if any
+
 	short blockCount;
 	struct AccessItem *accessTable;
 	
@@ -313,6 +315,17 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 		MyDisposPtr( (Ptr)toc );
 	}
 
+		//	Read the type of the initial frame, if any (see kFlimInitialLoopPoint)
+	flim->initialType = kFlimInitialFormatRaw;
+	if (FlimHasInitialFrame( flim ))
+	{
+		read_size = 2;
+		SetFPos( flim->fRefNum, fsFromStart, FlimStreamGetOffset( flim, kFlimStreamInitial ) );
+		FSRead( flim->fRefNum, &read_size, &flim->initialType );
+		if (read_size!=2)
+			flim->initialType = kFlimInitialFormatRaw;
+	}
+
 	flim->poster = NULL;
 
 	FlimSeekStart( flim );
@@ -478,6 +491,17 @@ Boolean FlimHasInitialFrame( FlimPtr flim )
 	return flim->streams[kFlimStreamInitial].size >= 6;
 }
 
+Boolean FlimIsLoopPoint( FlimPtr flim )
+{
+	if (!FlimHasInitialFrame( flim ))
+		return FALSE;
+
+	if ((flim->initialType & kFlimInitialFormatMask) != kFlimInitialFormatRaw)
+		return FALSE;
+
+	return (flim->initialType & kFlimInitialLoopPoint) != 0;
+}
+
 Boolean FlimReadInitialFrame( FlimPtr flim, short *width, short *height, Ptr *pixels, Size *pixelSize )
 {
 	unsigned char *stream;
@@ -497,6 +521,10 @@ Boolean FlimReadInitialFrame( FlimPtr flim, short *width, short *height, Ptr *pi
 	if (!FlimHasInitialFrame( flim ))
 		return FALSE;
 
+		//	Only raw bitmaps are supported
+	if ((flim->initialType & kFlimInitialFormatMask) != kFlimInitialFormatRaw)
+		return FALSE;
+
 	stream = (unsigned char *)FlimReadStreamNewPtr( flim, kFlimStreamInitial );
 	if (!stream)
 		return FALSE;
@@ -504,7 +532,7 @@ Boolean FlimReadInitialFrame( FlimPtr flim, short *width, short *height, Ptr *pi
 	streamSize = flim->streams[kFlimStreamInitial].size;
 
 	p = stream;
-	/* type */
+	/* type, already read in initialType */
 	p += 2;
 
 	if (width)

@@ -230,7 +230,9 @@ class ffmpeg_reader final : public input_reader
         }
 
         if (video_codec_context_->pix_fmt != AV_PIX_FMT_YUV420P)
-            throw flim_error("Expected YUV420P pixel format");
+            throw flim_error(std::format("Unsupported pixel format '{}', only yuv420p is supported (convert "
+                                         "the file first, for instance with 'ffmpeg -i IN -pix_fmt yuv420p OUT.mp4')",
+                                         av_get_pix_fmt_name(video_codec_context_->pix_fmt)));
     }
 
     void open_media_file(const std::string &movie_path)
@@ -404,15 +406,7 @@ class ffmpeg_reader final : public input_reader
 
 std::unique_ptr<input_reader> make_ffmpeg_reader(const std::string &movie_path, timestamp_t from, timestamp_t duration)
 {
-    try
-    {
-        return std::make_unique<ffmpeg_reader>(movie_path, from, duration);
-    }
-    catch (const std::exception &e)
-    {
-        std::cerr << std::format("**** ERROR: {}\n", e.what());
-        return nullptr;
-    }
+    return std::make_unique<ffmpeg_reader>(movie_path, from, duration);
 }
 
 /// Bundles the FFmpeg state needed to decode an audio stream.

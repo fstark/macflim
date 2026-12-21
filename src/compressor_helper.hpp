@@ -58,6 +58,10 @@ class compressor_helper
     // Returns the quality metric (proximity to target)
     double add(const grayscale &source);
 
+    // Adds one frame that converges towards this exact bitmap, without dithering
+    // Returns the quality metric (proximity to target)
+    double add_exact(const bitmap &target);
+
     [[nodiscard]] std::vector<frame> get_frames() const;
 
   private:

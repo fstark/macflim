@@ -15,14 +15,16 @@ The codebase has many unexplained numeric literals scattered across files:
 
 Defining these as named constants (e.g. `constexpr size_t kMacScreenW = 512`) in a shared header would make the code self-documenting and ensure consistency when the same value is used in multiple places.
 
-## Before the next release (from the 2026-12-20 review of unreleased changes)
+## Before the next release: v2.1.0 (from the 2026-12-20 review of unreleased changes)
 
-`main` is `v2.0.19` + ~95 commits. `v2.0.20` was cut from a side branch (ffmpeg 9 backport + CI fixes) and is not an ancestor of `main`: the next release from `main` must be at least `v2.0.21`.
+`main` is `v2.0.19` + ~100 commits. `v2.0.20` was cut from a side branch (ffmpeg 9 backport + CI fixes) and is not an ancestor of `main`. The next release from `main` is `v2.1.0` (new loop marker in the file format, `--loop`). `flimplayer` and `flimstreamer` are work in progress and not part of it (`make tools`).
 
-- **CI: `make release` builds `flimplayer` and `flimstreamer`.** They need SDL2 and POSIX sockets (`recvmsg`, `msghdr`), so the Windows builds fail, and the Homebrew formula (`make release`, no `sdl2` dependency) would fail too. Keep `release` building only `flimmaker` and give the new tools their own target.
-- **CI: `macsrc/` is out of sync with `MacFlim Source Code.dsk`.** The July 2026 player changes (z32 > 64K, initial frame, seamless loop) were edited in `macsrc/` only: never copied to the `.dsk`, never compiled with THINK C, never run. The `.bin` binaries date from February.
-- **Seamless loop on ordinary flims.** The Mac player loops seamlessly (no screen clear) whenever the flim *has an initial frame*, which is now every flim (`--initial-frame optional` is the default), not only `--loop` ones. On a normal flim, the first frames are encoded as changes from black, so parts of the last frame probably stay on screen when it loops. Also, `--loop` with the default `optional` mode still encodes from black, so the loop is not exact: should `--loop` imply `--initial-frame true`?
+Done (PR `loop-marker`): `make release` builds only `flimmaker`; `macsrc/` and `MacFlim Source Code.dsk` are in sync (`macsrc/todsk.sh` copies sources to the disk, `doit.sh` back); the XCMD project builds again (`Playback VBL Sound.c` was missing since January); loop marker in the initial frame type (bit 15), set by `--loop` or `flimmaker FILE.flim --set-loop true`, and the player only loops seamlessly on marked flims (tested in Mini vMac). Existing looping demos need `--set-loop true` once, or a re-encode, which also gives an exact loop.
+
+- **Test Mini MacFlim on a 128K/512K Mac** with a flim that has an initial frame: reading it needs about 42 KB at once.
+- **Artifact at the loop point** (short pause at low byte rates, image change at `se30`): needs a two-pass encoding and an encoder refactoring, planned after v2.1.0 (#61).
 - **`UnpackZ32_all` (68k asm, flim smaller than screen).** The offset-table index uses word arithmetic (`add.w d0,d0` / `add.w d0,a2`): it breaks past 8192 entries (e.g. 640x480), so z32 > 64K does not work in this path. `UnpackZ32_same` correctly uses `add.l`.
 - **`ApplyPlay` clears the screen before the zoom-in animation**, instead of after. Possibly unintended.
 - **`tests/run_tests.sh` has no `macos-arm64` reference**, so on Apple Silicon it is only a smoke test (`make test-reference`).
+- **`flimmaker` only reads yuv420p video** (GIFs, for instance, must be converted first). It now says so instead of crashing.
 - **Cleanup:** `NOTES.md` and the last line of `doit.sh` hold machine-specific paths; `release/README.md` still uses v2.0.19 as the tag example.
