@@ -649,13 +649,14 @@ static eIterateChoice ApplyPlay( LibraryPtr lib, int index, Str255 fName, short 
 	short playback_y;
 	Boolean silent = PreferenceGetIsPlaybackVBL();
 	ePlayResult playResult;
-	Boolean hasInitial = FALSE;
+	Boolean isLoopPoint = FALSE;
 
 		//	We failed to open, we abort
 	if (!flim)
 		return kIterateStop;
 
-	hasInitial = FlimHasInitialFrame( flim );
+		//	Only flims that end on their initial frame can loop seamlessly
+	isLoopPoint = FlimIsLoopPoint( flim );
 	ScreenClear( gScreen );
 
 	if (!sZoomed)
@@ -669,7 +670,7 @@ static eIterateChoice ApplyPlay( LibraryPtr lib, int index, Str255 fName, short 
 	playback_x = (gScreen->width - fi->width)/2;
 	playback_y = (gScreen->height - fi->height)/2;
 
-	if (sSeamlessLoopEnabled && hasInitial)
+	if (sSeamlessLoopEnabled && isLoopPoint)
 		playResult = PlayFlimLoop( flim, playback_x, playback_y, silent );
 	else
 	{

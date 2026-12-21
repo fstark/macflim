@@ -194,6 +194,8 @@ The main loop does nothing but read blocks and wait. All frame decoding happens 
 
 For seamless looping, instead of terminating, the main loop seeks back to the start and reads block 0 into the free buffer, then jumps back to the steady-state loop.
 
+The main application only does this when the Loop preference is on, a single flim is played, and the flim's initial frame is marked as loop point (`FlimIsLoopPoint()`, see the initial frame component in `Compression.md`). Other flims restart from a cleared screen.
+
 ---
 
 ## Playback Modes
