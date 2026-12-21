@@ -270,16 +270,16 @@ void PlaybackSoundInit( struct Playback *playback )
 //	-------------------------------------------------------------------
 //	Playback with the Sound Manager double buffer
 //	-------------------------------------------------------------------
-//	On Macs with the Apple Sound Chip (Mac II, SE/30, LC, Classic II,
-//	PowerBooks...), the Sound Driver used above is emulated by the
-//	Sound Manager, which starts and stops a sound at each write: one
-//	click per frame. SndPlayDoubleBuffer plays continuously instead.
+//	Sound Manager 3 emulates the Sound Driver used above by starting and
+//	stopping a sound at each write: one click per frame (#66, #55).
+//	SndPlayDoubleBuffer plays continuously instead.
+//	Sound Manager 2 is fine with the Sound Driver, but can't keep up
+//	with one-tick double buffers (827 ticks for 300 on a SE/30 with
+//	Sound Manager 2.0.1), so it keeps the Sound Driver.
 //	Each callback plays one tick (370 samples) and, on the first tick
 //	of a frame, draws the frame. Frames of several ticks get their
 //	sound one tick at a time.
 //	-------------------------------------------------------------------
-
-#include <GestaltEqu.h>
 
 #define kTickSamples 370
 
@@ -288,37 +288,24 @@ static SndDoubleBufferHeader sHeader;
 static short sTick;			//	Tick played in the current frame
 
 //	-------------------------------------------------------------------
-//	TRUE if the Sound Manager can play double buffers and the Sound
-//	Driver is emulated (Apple Sound Chip, or Sound Manager 3, which
-//	needs a 68020)
+//	TRUE if Sound Manager 3 or later is installed
 //	-------------------------------------------------------------------
 
 Boolean PlaybackSoundManagerAvailable( void )
 {
-	long response;
 	NumVersion version;
 	unsigned char major;
 
 	if (MachineIsMinimal())
 		return FALSE;
 
-		//	_SoundDispatch is needed for anything Sound Manager 2
+		//	_SoundDispatch is needed for SndSoundManagerVersion
 	if (NGetTrapAddress( 0xA800, ToolTrap )==NGetTrapAddress( 0xA89F, ToolTrap ))
 		return FALSE;
 
 	version = SndSoundManagerVersion();
 	major = *(unsigned char *)&version;
-	if (major<2)
-		return FALSE;
-
-	if (major>=3)
-		return TRUE;
-
-	if (Gestalt( gestaltHardwareAttr, &response )==noErr
-		&& (response & (1L<<gestaltHasASC)))
-		return TRUE;
-
-	return FALSE;
+	return major>=3;
 }
 
 //	-------------------------------------------------------------------
