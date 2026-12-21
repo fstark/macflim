@@ -3,6 +3,7 @@
 #include "../common.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 
 using namespace macflim;
@@ -99,8 +100,8 @@ TEST_CASE("seconds_from_string: hh:mm:ss:ff with trailing text")
 
 TEST_CASE("delete_files_of_pattern: deletes numbered files")
 {
-    // Create test files in /tmp/
-    std::string pattern = "/tmp/test_delete_%03d.tmp";
+    // Create test files in the temp directory
+    std::string pattern = (std::filesystem::temp_directory_path() / "test_delete_%03d.tmp").string();
 
     // Create 5 test files
     for (int i = 1; i <= 5; i++)
@@ -136,7 +137,7 @@ TEST_CASE("delete_files_of_pattern: deletes numbered files")
 TEST_CASE("delete_files_of_pattern: handles no files gracefully")
 {
     // Use a pattern that won't match any files
-    std::string pattern = "/tmp/test_nonexistent_file_%05d.tmp";
+    std::string pattern = (std::filesystem::temp_directory_path() / "test_nonexistent_file_%05d.tmp").string();
 
     // Should not crash, just delete 0 files
     delete_files_of_pattern(pattern);

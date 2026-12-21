@@ -52,7 +52,7 @@ TEST_CASE("flim constructor - comment size handling")
 
 TEST_CASE("flim read - invalid signature")
 {
-    std::string temp_path = "/tmp/test_flim_bad_signature.flim";
+    std::string temp_path = (std::filesystem::temp_directory_path() / "test_flim_bad_signature.flim").string();
 
     SUBCASE("wrong signature throws flim_error")
     {
@@ -107,7 +107,7 @@ TEST_CASE("flim read - invalid signature")
 
 TEST_CASE("flim read - truncated file errors")
 {
-    std::string temp_path = "/tmp/test_flim_truncated.flim";
+    std::string temp_path = (std::filesystem::temp_directory_path() / "test_flim_truncated.flim").string();
 
     SUBCASE("truncated comment block")
     {
@@ -302,7 +302,7 @@ TEST_CASE("flim read - truncated file errors")
 
 TEST_CASE("flim read - empty file errors")
 {
-    std::string temp_path = "/tmp/test_flim_empty.flim";
+    std::string temp_path = (std::filesystem::temp_directory_path() / "test_flim_empty.flim").string();
 
     SUBCASE("completely empty file")
     {
