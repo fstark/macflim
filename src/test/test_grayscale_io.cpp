@@ -49,6 +49,7 @@ TEST_CASE("write_grayscale - creates valid PGM file")
     CHECK(height == 48);
     CHECK(maxval == 255);
 
+    f.close(); // Windows cannot delete an open file
     cleanup(path);
 }
 
@@ -87,6 +88,7 @@ TEST_CASE("write_grayscale - writes pixel data correctly")
         }
     }
 
+    f.close(); // Windows cannot delete an open file
     cleanup(path);
 }
 
@@ -170,6 +172,7 @@ TEST_CASE("write_grayscale - gradient values")
         CHECK(pixel == x);
     }
 
+    f.close(); // Windows cannot delete an open file
     cleanup(path);
 }
 
@@ -280,6 +283,7 @@ TEST_CASE("write_grayscale - black and white extremes")
         }
     }
 
+    f.close(); // Windows cannot delete an open file
     cleanup(path);
 }
 
@@ -313,6 +317,7 @@ TEST_CASE("write_grayscale - quantization of float values")
     CHECK(third >= 84);
     CHECK(third <= 85);
 
+    f.close(); // Windows cannot delete an open file
     cleanup(path);
 }
 

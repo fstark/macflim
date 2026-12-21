@@ -269,7 +269,7 @@ TEST_CASE("flim - write and read round-trip")
     SUBCASE("empty flim")
     {
         // Create temporary file
-        std::string temp_path = "/tmp/test_flim_empty.flim";
+        std::string temp_path = (std::filesystem::temp_directory_path() / "test_flim_empty.flim").string();
 
         {
             flim f("Empty test");
@@ -292,7 +292,7 @@ TEST_CASE("flim - write and read round-trip")
 
     SUBCASE("flim with info component")
     {
-        std::string temp_path = "/tmp/test_flim_info.flim";
+        std::string temp_path = (std::filesystem::temp_directory_path() / "test_flim_info.flim").string();
 
         {
             flim f("Info test");
@@ -326,7 +326,7 @@ TEST_CASE("flim - write and read round-trip")
 
     SUBCASE("flim with multiple components")
     {
-        std::string temp_path = "/tmp/test_flim_multi.flim";
+        std::string temp_path = (std::filesystem::temp_directory_path() / "test_flim_multi.flim").string();
 
         {
             flim f("Multi test");
@@ -379,7 +379,7 @@ TEST_CASE("flim - checksum validation")
         // Would need access to compute_checksum() which is private
         // So we'll test indirectly via write/read
 
-        std::string temp_path = "/tmp/test_flim_checksum.flim";
+        std::string temp_path = (std::filesystem::temp_directory_path() / "test_flim_checksum.flim").string();
 
         {
             file_handle fh(temp_path, "wb");

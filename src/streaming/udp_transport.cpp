@@ -13,7 +13,9 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#pragma comment(lib, "ws2_32.lib")
+#ifdef _MSC_VER
+#pragma comment(lib, "ws2_32.lib") // MinGW ignores it: the Makefile links ws2_32
+#endif
 
 namespace
 {
