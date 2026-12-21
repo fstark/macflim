@@ -18,7 +18,23 @@ The Mac application is also available as a ``.sit`` file, if that's easier for y
 
 And you can join the [Discord server](https://discord.gg/9rVDSw2D4N) if you need support, wants to discuss MacFlim, or just want to say how great it is :-)
 
-New features are:
+New in 2.1.0:
+
+* **No more crackling sound on Macs with a sound chip.** On the Mac II family, SE/30, LC, Classic II and Performa, and PowerBooks, the sound was played through an emulation of the original Sound Driver, which clicked at every frame. MacFlim now uses the Sound Manager there, and the sound is clean (tested on a Performa 200). The Mini MacFlim player and the HyperCard XCMD are not updated yet.
+
+* **Seamless loops.** A flim encoded with ``--loop`` ends exactly on its first image and is marked as a loop point: with *Loop* on and a single flim selected, it loops forever without a pause or a black screen. An existing flim can be marked with ``flimmaker FILE.flim --set-loop true``.
+
+* **Flims start on a full image.** New flims carry their first image in full, so playback starts on a complete picture instead of drawing it over a black screen.
+
+* **Larger flims.** Flims bigger than 32 KB per image (640x480, or 640x870 for a portrait display) now play, including on a screen wider than the flim (it used to crash).
+
+* **Multi-hour flims** play. MacFlim asks for 4000K of memory for them, but starts with 1200K, so it runs on a 4 MB Mac.
+
+* ``flimmaker FILE.flim`` displays what a flim contains (see [Inspecting a flim](#inspecting-a-flim)).
+
+* The release disks from 2.0.8 to 2.0.20 were infected with the CDEF virus, in their invisible Desktop file (the applications were not). They have been replaced with clean copies.
+
+In 2.0.19:
 
 * A new 'blue' dithering that is as efficient to encode as the 'ordered' dithering, but looks much closer to the 'error' dithering. It will allow nicer flims on lower end macs (like the plus), or encoding flims with more changes on higher end machines (like the se30)
 
@@ -248,15 +264,36 @@ If true, the generated flim will not contain any audio, and will be smaller by 2
 
 ### --width **pixels**
 
-The width of the generated flim, in pixels. Width must be a multiple of 32, and width * height must be less than 65536 (#### or 32768 -- check). Default width is 512.
+The width of the generated flim, in pixels. Width must be a multiple of 32 (other values are rounded down). Default width is 512.
 
 ### --height **pixels**
 
-The height of the generated flim, in pixels. Width * height must be less than 65536 (#### or 32768 -- check). Default height is 342.
+The height of the generated flim, in pixels. Default height is 342.
+
+Flims larger than 32 KB per image (for instance 640x480, or 640x870 for a portrait display) need the MacFlim 2.1.0 player or later.
 
 ### --anchor-x **percent** and --anchor-y **percent**
 
 When resizing to the target width and height, a part of the image is cropped. ``--anchor-x`` and ``--anchor-y`` specify where this crop occurs. Imagine your source material is 512x256 and you have a ``--width 256 --height 256``. If anchor-x is 0, then the left column of the output will correspond to the left column of the input. If anchor-x is 1, then the right column of the output will be the right column of the input. If anchor-x is 0.5, the center of the image will match. You can use any value from 0 to 1 for ``anchor-x`` and ``anchor-y``.
+
+### --loop **boolean**
+
+If true, ``flimmaker`` adds a few frames at the end of the flim, so that its last image is exactly its first one, and marks the flim as a loop point. When MacFlim plays such a flim alone with *Loop* on, it goes back to the start without clearing the screen or pausing, so the flim loops seamlessly. Use it with source videos that already loop (an animated GIF, for instance). Implies ``--initial-frame true``.
+
+At low byte rates, the screen lags behind the video, and catching up with the first image at the loop point can be visible as a short pause ([#61](https://github.com/fstark/macflim/issues/61)).
+
+### --initial-frame **false**|**optional**|**true**
+
+The initial frame is the first image of the flim, stored in full, so that the player starts on a complete picture. ``optional`` (the default) stores it, but still encodes the flim as starting from a black screen, so that older players, which ignore it, play the flim correctly. ``true`` encodes the flim as starting from the initial frame (better first images, but older players, which start from a black screen, show an incomplete image until the flim has redrawn it). ``false`` doesn't store it.
+
+## Inspecting a flim
+
+``flimmaker FILE.flim`` displays the content of a flim: its components and their sizes, and whether it is a loop point. Options:
+
+* ``--info``, ``--toc``: display the info component and the table of contents
+* ``--poster [FILE]``, ``--initial [FILE]``: extract the poster or the initial frame as a pgm file (default ``out.pgm``)
+* ``--frame N [--raw]``: dump frame N
+* ``--set-loop BOOLEAN``: mark the flim as a loop point (or not), modifying the file. Useful for flims that loop but were encoded without ``--loop`` or before 2.1.0.
 
 ## Moar options!
 
