@@ -22,13 +22,18 @@ void flimcompressor::generate_initial_frame(const grayscale &first_image, graysc
     }
 }
 
-void flimcompressor::add_trailing_loop_frames(compressor_helper &ch, const grayscale &first_image)
+//  The player restarts the loop on the initial frame, so the trailing frames must
+//  reach exactly its bitmap (dithering the first image again would give another one)
+void flimcompressor::add_trailing_loop_frames(compressor_helper &ch, const bitmap &initial)
 {
     int trailing_count = 0;
     constexpr int max_trailing = 100;
     double quality = 0.0;
-    while (trailing_count < max_trailing && (quality = ch.add(first_image)) < 1.0)
+    do
+    {
+        quality = ch.add_exact(initial);
         trailing_count++;
+    } while (quality < 1.0 && trailing_count < max_trailing);
 
     if (quality < 1.0)
         std::clog << std::format(
@@ -60,7 +65,11 @@ void flimcompressor::compress(const encoding_profile &profile, const std::string
     dithering_parameters dp = dithering_parameters::from_profile(profile, watermark);
     bool process_first_image = true;
 
-    if (loop || initial_mode != initial_frame_mode::none)
+    // A perfect loop restarts on the initial frame, so encoding must start from it
+    if (loop)
+        initial_mode = initial_frame_mode::required;
+
+    if (initial_mode != initial_frame_mode::none)
         generate_initial_frame(*first_opt, previous, initial_mode, dp, process_first_image);
 
     // Create dithering infrastructure for encoding
@@ -75,7 +84,7 @@ void flimcompressor::compress(const encoding_profile &profile, const std::string
         ch.add(*img);
 
     if (loop && initial_fb_)
-        add_trailing_loop_frames(ch, *first_opt);
+        add_trailing_loop_frames(ch, *initial_fb_);
 
     frames_ = ch.get_frames();
 }

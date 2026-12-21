@@ -58,7 +58,8 @@ void flim::read(const file_handle &fh)
     if (memcmp(comment_buf, "FLIM\n", 5) != 0)
         throw flim_error("Not a valid flim file (bad signature)");
 
-    comment_ = comment_buf;
+    //  Keep the whole block: write() always writes COMMENT_SIZE bytes from it
+    comment_.assign(comment_buf, COMMENT_SIZE);
 
     //  Read checksum (2 bytes, big-endian)
     uint8_t checksum_bytes[CHECKSUM_SIZE];
@@ -198,11 +199,11 @@ void flim::add(const std::vector<frame> &frames)
     add_component(component_type::toc, toc_data);
 }
 
-void flim::add_framebuffer(component_type type, const bitmap &fb)
+void flim::add_framebuffer(component_type type, const bitmap &fb, uint16_t type_field)
 {
     std::vector<uint8_t> data;
     auto bi = std::back_inserter(data);
-    write2(bi, 0x00); //  Framebuffer
+    write2(bi, type_field);
     write2(bi, fb.W());
     write2(bi, fb.H());
     auto img_data = fb.raw_values_natural<uint8_t>();
@@ -216,9 +217,33 @@ void flim::add_poster(const bitmap &fb)
     add_component(component_type::poster, data);
 }
 
-void flim::add_initial(const bitmap &fb)
+void flim::add_initial(const bitmap &fb, bool loop_point)
 {
-    add_framebuffer(component_type::initial, fb);
+    add_framebuffer(component_type::initial, fb, initial_format_raw | (loop_point ? initial_loop_point : 0));
+}
+
+std::optional<uint16_t> flim::initial_type() const
+{
+    auto *data = find_component_data(component_type::initial);
+    if (!data || data->size() < 2)
+        return std::nullopt;
+    const uint8_t *p = data->data();
+    return static_cast<uint16_t>(read2(p));
+}
+
+void flim::set_initial_loop_point(bool loop_point)
+{
+    for (size_t i = 0; i < components_.size(); i++)
+        if (components_[i].type == static_cast<uint16_t>(component_type::initial) && blobs_[i].size() >= 2)
+        {
+            const uint8_t *p = blobs_[i].data();
+            uint16_t type_field = read2(p);
+            type_field = loop_point ? (type_field | initial_loop_point) : (type_field & ~initial_loop_point);
+            blobs_[i][0] = type_field >> 8;
+            blobs_[i][1] = type_field & 0xff;
+            return;
+        }
+    throw flim_error("flim has no initial frame");
 }
 
 } // namespace macflim

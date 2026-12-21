@@ -210,8 +210,80 @@ TEST_CASE("flimcompressor: loop mode adds trailing frames")
     fc.compress(prof, "", initial_frame_mode::optional, true);
 
     auto frames = fc.get_frames();
-    CHECK(frames.size() >= 3); // Should have at least the input frames
+    CHECK(frames.size() >= 2); // At least the input frames after the initial one
     CHECK(fc.get_initial().has_value());
+}
+
+TEST_CASE("flimcompressor: loop mode ends exactly on the initial frame")
+{
+    constexpr size_t W = 512;
+    constexpr size_t H = 342;
+
+    // A gray gradient (its error diffusion dithering depends on the screen
+    // underneath), followed by a white screen
+    grayscale gradient(W, H);
+    for (size_t y = 0; y < H; y++)
+        for (size_t x = 0; x < W; x++)
+            gradient.at(x, y) = static_cast<float>(x) / W;
+    grayscale white(W, H);
+    fill(white, 1);
+
+    size_t count = 0;
+    auto next_img = [&]() -> std::optional<grayscale>
+    {
+        count++;
+        if (count <= 3)
+            return gradient;
+        if (count <= 6)
+            return white;
+        return std::nullopt;
+    };
+
+    std::vector<sound_frame_t> audio(300);
+    flimcompressor fc{W, H, next_img, audio, 30.0, {}};
+    encoding_profile prof;
+    encoding_profile::profile_named("se30", prof);
+    fc.compress(prof, "", initial_frame_mode::optional, true);
+
+    // The player restarts on the initial frame: the last frame must leave
+    // exactly that bitmap on screen
+    REQUIRE(fc.get_initial().has_value());
+    auto frames = fc.get_frames();
+    REQUIRE(!frames.empty());
+    CHECK(*frames.back().result == *fc.get_initial());
+}
+
+TEST_CASE("flimcompressor: loop mode implies required initial frame")
+{
+    constexpr size_t W = 512;
+    constexpr size_t H = 342;
+
+    grayscale img(W, H);
+    fill(img, 128);
+
+    auto encode = [&](initial_frame_mode mode, bool loop)
+    {
+        size_t count = 0;
+        auto next_img = [&]() -> std::optional<grayscale>
+        {
+            if (count++ < 3)
+                return img;
+            return std::nullopt;
+        };
+        std::vector<sound_frame_t> audio(300);
+        flimcompressor fc{W, H, next_img, audio, 30.0, {}};
+        encoding_profile prof;
+        encoding_profile::profile_named("se30", prof);
+        fc.compress(prof, "", mode, loop);
+        return fc.get_frames().size();
+    };
+
+    // Encoding starts from the initial frame, whatever mode is requested
+    auto looped = encode(initial_frame_mode::optional, true);
+    CHECK(looped == encode(initial_frame_mode::required, true));
+    CHECK(looped == encode(initial_frame_mode::none, true));
+    // The still image is already on screen: a single trailing frame closes the loop
+    CHECK(looped == encode(initial_frame_mode::required, false) + 1);
 }
 
 TEST_CASE("flimcompressor: with subtitles")

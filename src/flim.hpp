@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,16 @@ enum class component_type : uint16_t
     poster = 3,
     initial = 4
 };
+
+//  --- Initial frame component: 2-byte type field ---
+//
+//  Bits 0-14 give the format of the pixels, bit 15 tells whether the
+//  flim ends on this image (loop point): a player may then loop it
+//  seamlessly, without clearing the screen.
+
+constexpr uint16_t initial_format_mask = 0x7fff;
+constexpr uint16_t initial_format_raw = 0x0000; //  1-bit bitmap, width/8 bytes per row
+constexpr uint16_t initial_loop_point = 0x8000;
 
 //  --- Component directory entry (on-disk layout) ---
 
@@ -164,6 +175,12 @@ class flim
         return nullptr;
     }
 
+    //  Type field of the initial frame component, if there is one
+    [[nodiscard]] std::optional<uint16_t> initial_type() const;
+
+    //  Marks the initial frame as loop point (or not). Throws if there is no initial frame
+    void set_initial_loop_point(bool loop_point);
+
     //  --- Building ---
 
     void add_component(component_type type, const std::vector<uint8_t> &data);
@@ -174,9 +191,9 @@ class flim
     //  Adds all the frames and generates the movie and toc components
     void add(const std::vector<frame> &frames);
 
-    void add_framebuffer(component_type type, const bitmap &fb);
+    void add_framebuffer(component_type type, const bitmap &fb, uint16_t type_field = initial_format_raw);
     void add_poster(const bitmap &fb);
-    void add_initial(const bitmap &fb);
+    void add_initial(const bitmap &fb, bool loop_point = false);
 };
 
 } // namespace macflim

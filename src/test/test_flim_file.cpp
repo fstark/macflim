@@ -1,10 +1,15 @@
 #include "../doctest.h"
 
 #include "../common.hpp"
+#include "../errors.hpp"
 #include "../flim.hpp"
+#include "../flimutil.hpp"
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <vector>
 
 namespace macflim
 {
@@ -279,6 +284,7 @@ TEST_CASE("flim - write and read round-trip")
 
             CHECK(f2.component_count() == 0);
             CHECK(f2.comment().substr(0, 4) == "FLIM");
+            CHECK(f2.comment().size() == 1022); //  Whole block, so writing it back is exact
         }
 
         std::filesystem::remove(temp_path);
@@ -499,6 +505,107 @@ TEST_CASE("flim constructor with comment")
         std::string exact_comment(90, 'A'); // Assuming COMMENT_SIZE is around 90
         flim f(exact_comment);
     }
+}
+
+TEST_CASE("flim - initial frame loop point")
+{
+    bitmap bm(16, 8);
+    bm.fill(false);
+
+    SUBCASE("default initial frame is raw format, not a loop point")
+    {
+        flim f;
+        f.add_initial(bm);
+        REQUIRE(f.initial_type().has_value());
+        CHECK(*f.initial_type() == 0x0000);
+    }
+
+    SUBCASE("loop point sets bit 15, format stays raw")
+    {
+        flim f;
+        f.add_initial(bm, true);
+        CHECK(*f.initial_type() == 0x8000);
+        CHECK((*f.initial_type() & initial_format_mask) == initial_format_raw);
+    }
+
+    SUBCASE("set_initial_loop_point toggles only bit 15")
+    {
+        flim f;
+        f.add_initial(bm);
+        auto before = f.component_data(0);
+
+        f.set_initial_loop_point(true);
+        CHECK(*f.initial_type() == 0x8000);
+        f.set_initial_loop_point(false);
+        CHECK(*f.initial_type() == 0x0000);
+        CHECK(f.component_data(0) == before);
+    }
+
+    SUBCASE("no initial frame")
+    {
+        flim f;
+        CHECK_FALSE(f.initial_type().has_value());
+        CHECK_THROWS_AS(f.set_initial_loop_point(true), flim_error);
+    }
+}
+
+TEST_CASE("flimutil - --set-loop marks the file in place")
+{
+    std::string temp_path = (std::filesystem::temp_directory_path() / "test_flim_set_loop.flim").string();
+
+    bitmap bm(16, 8);
+    bm.fill(false);
+    {
+        flim f("Loop test");
+        f.add_initial(bm);
+        file_handle fh(temp_path, "wb");
+        f.write(fh);
+    }
+
+    auto read_back = [&]()
+    {
+        flim f;
+        file_handle fh(temp_path, "rb");
+        f.read(fh);
+        return f;
+    };
+    auto run = [&](const char *value)
+    {
+        std::string path = temp_path;
+        char opt[] = "--set-loop";
+        std::string v = value;
+        char *argv[] = {path.data(), opt, v.data()};
+        return flimutil_main(3, argv);
+    };
+
+    auto file_bytes = [](const std::string &path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        return std::vector<char>(std::istreambuf_iterator<char>(in), {});
+    };
+
+    CHECK(run("true") == EXIT_SUCCESS);
+    CHECK(*read_back().initial_type() == 0x8000);
+
+    //  Same bytes, checksum included, as a flim written with the loop point directly
+    std::string expected_path = temp_path + ".expected";
+    {
+        flim f("Loop test");
+        f.add_initial(bm, true);
+        file_handle fh(expected_path, "wb");
+        f.write(fh);
+    }
+    CHECK(file_bytes(temp_path) == file_bytes(expected_path));
+    std::filesystem::remove(expected_path);
+
+    CHECK(run("maybe") == EXIT_FAILURE); //  Typos must not modify the file
+    CHECK(*read_back().initial_type() == 0x8000);
+
+    CHECK(run("false") == EXIT_SUCCESS);
+    CHECK(*read_back().initial_type() == 0x0000);
+    CHECK_FALSE(std::filesystem::exists(temp_path + ".tmp"));
+
+    std::filesystem::remove(temp_path);
 }
 
 } // namespace macflim

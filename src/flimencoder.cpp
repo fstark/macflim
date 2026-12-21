@@ -243,7 +243,7 @@ void flimencoder::write_flim_file(const std::string &pathname, const std::vector
     ef.add_poster(poster_bw);
 
     if (fc.get_initial())
-        ef.add_initial(*fc.get_initial());
+        ef.add_initial(*fc.get_initial(), profile_.loop()); //  A looping flim ends on its initial frame
 
     file_handle movie_file(pathname, "wb");
     ef.write(movie_file);
