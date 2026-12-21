@@ -34,6 +34,11 @@ else
     TARGET := ../flimmaker
 endif
 
+# Windows sockets (any Windows shell: MinGW, MSYS2, clang)
+ifeq ($(OS),Windows_NT)
+    SOCKET_LIBS := -lws2_32
+endif
+
 # Default compilation flags
 CXXFLAGS += -Wall -Werror -Wno-deprecated-declarations -Wextra -std=c++2a -DVERSION=\"$(VERSION)\"
 
@@ -83,7 +88,7 @@ TEST_SHARED_OBJS = common.o imgcompress.o ruler.o profile.o grayscale.o \
 -include $(TEST_OBJS:.o=.d)
 
 unit_tests: $(TEST_OBJS) $(TEST_SHARED_OBJS)
-	${CPP} ${CXXFLAGS} $(LDLIBS) $(TEST_OBJS) $(TEST_SHARED_OBJS) -lavformat -lavcodec -lavutil -o unit_tests
+	${CPP} ${CXXFLAGS} $(LDLIBS) $(TEST_OBJS) $(TEST_SHARED_OBJS) -lavformat -lavcodec -lavutil $(SOCKET_LIBS) -o unit_tests
 
 # --- flimplayer (SDL2-based .flim player and streaming client) ---
 
@@ -98,7 +103,7 @@ flimplayer.o: flimplayer.cpp
 	${CPP} $(CXXFLAGS) $(SDL2_CFLAGS) -MMD -MP -c $< -o $@
 
 flimplayer: $(PLAYER_OBJS)
-	${CPP} ${CXXFLAGS} $(LDLIBS) $(PLAYER_OBJS) $(SDL2_LIBS) -o $(PLAYER_TARGET)
+	${CPP} ${CXXFLAGS} $(LDLIBS) $(PLAYER_OBJS) $(SDL2_LIBS) $(SOCKET_LIBS) -o $(PLAYER_TARGET)
 
 # --- flimstreamer (UDP streaming server for .flim files) ---
 
@@ -109,7 +114,7 @@ STREAMER_OBJS = flimstreamer.o common.o imgcompress.o flim.o decoder.o grayscale
                 streaming/streaming_session.o streaming/flim_source.o streaming/udp_transport.o
 
 flimstreamer: $(STREAMER_OBJS)
-	${CPP} ${CXXFLAGS} $(LDLIBS) $(STREAMER_OBJS) -o $(STREAMER_TARGET)
+	${CPP} ${CXXFLAGS} $(LDLIBS) $(STREAMER_OBJS) $(SOCKET_LIBS) -o $(STREAMER_TARGET)
 
 # Coverage analysis
 # Usage: make coverage
