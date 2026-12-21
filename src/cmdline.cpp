@@ -45,6 +45,8 @@ static constexpr std::string_view usage_help_text = R"(Usage
   Encoding options:
     --profile PROFILE           : presents the specific encoding profile, which sets a suitable default for all encoding options
       Default is 'se30'. See below for description of profiles.
+    --width WIDTH               : width of the flim in pixels (default 512, rounded down to a multiple of 32)
+    --height HEIGHT             : height of the flim in pixels (default 342)
     --silent BOOLEAN            : set to true for silent flims
     --byterate BYTERATE         : bytes per ticks available for video compression
     --fps-ratio BOOLEAN         : ratio of images from the source to drop.

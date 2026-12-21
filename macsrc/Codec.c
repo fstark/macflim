@@ -238,12 +238,8 @@ static void UnpackZ32_all( char *source, struct CodecControlBlock *ccb )
 		moveq	#0,d0
 		move.w	d7,d0				;	zero-extend stored offset
 		ror.w	#2,d0				;	reconstruct T-offset
-		subq.w	#1,d0				;	remove +1 bias
-		add.w	d0,d0				;	* 2
-		add.w	d0,d0				;	* 4 (byte offset into table)
-		movea.l	a4,a2				;	offsets table base
-		add.w	d0,a2				;	entry in the offset table
-		move.l (a2), a2				;	offset for the output
+		rol.l	#2,d0				;	T-offset * 4, in 32 bits (tables can exceed 32K)
+		movea.l	-4(a4,d0.l),a2		;	entry T-1 (-4: +1 bias): output address
 
 		swap	d7
 
