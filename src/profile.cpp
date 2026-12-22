@@ -38,6 +38,14 @@ std::vector<std::string> encoding_profile::parse_codec_array(const char *const *
     return specs;
 }
 
+std::vector<std::string> encoding_profile::profile_names()
+{
+    std::vector<std::string> names;
+    for (const auto &config : profile_table)
+        names.push_back(config.name);
+    return names;
+}
+
 bool encoding_profile::profile_named(const std::string name, encoding_profile &result)
 {
     for (const auto &config : profile_table)

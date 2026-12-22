@@ -55,6 +55,15 @@ TEST_CASE("profile: all known profiles load")
     }
 }
 
+// --- profile names ---
+
+TEST_CASE("profile: profile_names lists every profile in the table")
+{
+    std::vector<std::string> expected = {"128k",     "512k", "xl",   "plus",   "performer",
+                                         "portable", "se",   "se30", "perfect"};
+    CHECK(encoding_profile::profile_names() == expected);
+}
+
 // --- unknown profile ---
 
 TEST_CASE("profile: unknown profile returns false")

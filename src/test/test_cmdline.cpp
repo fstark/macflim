@@ -4,6 +4,7 @@
 #include "../doctest.h"
 
 #include <cstring>
+#include <format>
 
 namespace macflim
 {
@@ -1012,6 +1013,28 @@ TEST_CASE("cmdline: --help throws early_exit with message")
         CHECK(e.exit_code() == EXIT_SUCCESS);
         CHECK(e.has_message() == true);
         CHECK(std::string(e.what()).find("Usage") != std::string::npos);
+    }
+}
+
+TEST_CASE("cmdline: --help lists every profile")
+{
+    char arg0[] = "flimmaker";
+    char arg1[] = "--help";
+    char *argv[] = {arg0, arg1};
+
+    try
+    {
+        parse_arguments(2, argv);
+        FAIL("Should have thrown early_exit");
+    }
+    catch (const early_exit &e)
+    {
+        std::string help = e.what();
+        for (const auto &name : encoding_profile::profile_names())
+        {
+            CAPTURE(name);
+            CHECK(help.find(std::format("        {} : ", name)) != std::string::npos);
+        }
     }
 }
 
