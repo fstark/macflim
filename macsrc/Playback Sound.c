@@ -164,8 +164,6 @@ void PlaybackSoundInit( struct Playback *playback )
 	playback->dispos = Dispos;
 }
 
-#ifndef MINI_PLAYER
-
 //	-------------------------------------------------------------------
 //	Playback with the Sound Manager double buffer
 //	-------------------------------------------------------------------
@@ -353,5 +351,3 @@ void PlaybackSoundManagerInit( struct Playback *playback )
 	playback->resume = SMResume;
 	playback->dispos = SMDispos;
 }
-
-#endif

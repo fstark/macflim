@@ -517,12 +517,10 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 	{
 		PlaybackVBLSoundInit( &gPlayback );
 	}
-#ifndef MINI_PLAYER
 	else if ( PlaybackSoundManagerAvailable() )
 	{
 		PlaybackSoundManagerInit( &gPlayback );
 	}
-#endif
 	else
 	{
 		PlaybackSoundInit( &gPlayback );
