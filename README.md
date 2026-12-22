@@ -12,7 +12,7 @@ MacFlim brings movie playing abilities to the most popular members of the Macint
 
 The windows version of ``flimmaker`` is available in the [releases!](https://github.com/fstark/macflim/releases), both for x86_64 and arm64! (I don't have feedback confirming that the ARM version works, so feel free to drop a line in the discord if it does)
 
-``flimmaker`` can now be installed on OSX with a simple ``brew install fstark/macflim/flimmaker``, both on x86_64 and arm64!
+``flimmaker`` can be installed on Apple Silicon Macs with a simple ``brew install fstark/macflim/flimmaker``. Homebrew no longer supports Intel Macs, so on those you need to build it yourself (see below).
 
 The Mac application is also available as a ``.sit`` file, if that's easier for you!
 
@@ -83,7 +83,7 @@ Alternatively, you can build it from the source code, by downloading the 'MacFli
 
 ## How do I get the flim encoder, flimmaker
 
-On OSX (ARM or x86):
+On Apple Silicon Macs (Intel Macs: build it yourself, see below):
 
 * Open a Terminal
 * ``brew install fstark/macflim/flimmaker``
