@@ -1,4 +1,5 @@
 #include <Memory.h>
+#include <Sound.h>
 
 #include "Flim.h"
 #include "Util.h"
@@ -102,7 +103,65 @@ enum State
 
 extern short gState;
 
-extern long gSpinCount;
+//	Statistics
+extern long gSpinCount;		//	Main loop waits
+extern long gPlayedFrames;	//	Frames played
+extern long gReentryCount;	//	Interrupts that found the previous one still running
+extern long gStalledTicks;	//	Interrupts with no frame ready (block not read yet)
+
+//	-------------------------------------------------------------------
+//	Shared by the playback methods
+//	-------------------------------------------------------------------
+//	A playback method is an interrupt routine (VBL task, sound
+//	completion, or Sound Manager double-buffer callback). Each time it
+//	is called, it does:
+//
+//		switch (PlaybackEnter( "NAME" ))
+//		{
+//			case kRunStop:		stop asking to be called again
+//			case kRunSilence:	output silence (paused, or still busy)
+//			case kRunPlay:
+//				if (PlaybackGetFrame()==kFrameReady)
+//				{
+//					output PlaybackFrameSound() for gPlaybackBlock->ticks ticks
+//					draw gPlaybackBlock->video
+//					PlaybackNextFrame();
+//				}
+//				else output silence
+//		}
+//		PlaybackLeave();
+//
+//	Only the way sound is output and the way the routine gets called
+//	again differ between methods.
+//	-------------------------------------------------------------------
+
+#define kTickSamples 370	//	Sound samples per tick (22254 Hz)
+
+typedef enum
+{
+	kRunPlay,		//	Play the current frame
+	kRunSilence,	//	Paused, or the previous call is still running: output silence
+	kRunStop		//	Playback is over: don't ask to be called again
+}	eRun;
+
+eRun PlaybackEnter( const char *name );
+void PlaybackLeave( void );
+
+typedef enum
+{
+	kFrameReady,	//	gPlaybackBlock has a frame to play
+	kFrameStalled,	//	The next block isn't read yet: output silence and retry
+	kFlimOver		//	Last block played: output silence until stopped
+}	eFrame;
+
+eFrame PlaybackGetFrame( void );
+
+	//	The current frame's sound (a Sound Driver free-form record:
+	//	kTickSamples samples per tick), or NULL if silent or muted
+FFSynthPtr PlaybackFrameSound( void );
+
+	//	The current frame has been played: move to the next one
+void PlaybackNextFrame( void );
 
 //	Initialize globals for playback
 void InitPlayback( void );

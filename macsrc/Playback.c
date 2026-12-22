@@ -94,8 +94,6 @@ void CheckBlock( FlimPtr flim, BlockPtr blk )
 //	assert( (char*)blk->video>=blk->buffer && (char*)blk->video<blk->buffer+flim->maxBlockSize, "Block Video" );
 }
 
-long kludge;
-
 void FlimReadBlock( FlimPtr flim, int index, BlockPtr blk )
 {
 	OSErr err;
@@ -121,8 +119,6 @@ void FlimReadBlock( FlimPtr flim, int index, BlockPtr blk )
 	blk->ticks = *(short *)(blk->buffer);
 	blk->sound = (FrameDataPtr)(blk->buffer+2);
 	blk->video = NextDataPtrV( blk->sound );
-
-//	for (kludge=0;kludge!=40000;kludge++) ;
 
 		//	Block is now ready to be played
 	blk->status = blockReady;
@@ -155,6 +151,137 @@ void BlockDidPlay( BlockPtr blk )
 
 //	The current block getting played
 BlockPtr gPlaybackBlock;
+
+//	-------------------------------------------------------------------
+//	SHARED BY THE PLAYBACK METHODS (called at interrupt time)
+//	-------------------------------------------------------------------
+//	See Playback.h for how a playback method uses them
+//	-------------------------------------------------------------------
+
+long gSpinCount = 0;
+long gPlayedFrames = 0;
+long gReentryCount = 0;
+long gStalledTicks = 0;
+
+static short sBusy = 0;		//	Number of playback interrupts running
+
+//	-------------------------------------------------------------------
+//	Start of a playback interrupt: what should it do?
+//	Always call PlaybackLeave() at the end
+//	-------------------------------------------------------------------
+
+eRun PlaybackEnter( const char *name )
+{
+#ifndef MINI_PLAYER
+	if (gDebug)
+	{
+		ScreenLogHome( gScreen );
+		ScreenLog( gScreen, "%c %s %ld/%ld BUF=%ld", (MachineIsMinimal()?'M':' '), name, FreeMem(), MachineGetMemory(), BufferGetSize() );
+	}
+#endif
+
+	sBusy++;
+
+	if (gState==stopRequestedState)
+	{
+		gState = stoppedState;
+		return kRunStop;
+	}
+
+	if (gState==pauseRequestedState)
+		gState = pausedState;
+
+	if (gState==pausedState)
+		return kRunSilence;
+
+	if (sBusy>1)
+	{
+		gReentryCount++;
+		return kRunSilence;
+	}
+
+	return kRunPlay;
+}
+
+void PlaybackLeave( void )
+{
+	sBusy--;
+}
+
+//	-------------------------------------------------------------------
+//	Is there a frame to play?
+//	When the playing block is finished, switches to the other block,
+//	and hands the finished one back to the main loop
+//	-------------------------------------------------------------------
+
+eFrame PlaybackGetFrame( void )
+{
+	BlockPtr next;
+
+	if (gPlaybackBlock->frames_left!=0)
+		return kFrameReady;
+
+	next = GetOtherBlock( gPlaybackBlock );
+
+	if (next->status==blockClosed)
+	{
+		gPlaybackBlock->status = blockPlayed;	//	The main loop is waiting for this
+		return kFlimOver;
+	}
+
+	if (next->status!=blockReady)
+	{
+		gStalledTicks++;
+		return kFrameStalled;
+	}
+
+	gPlaybackBlock->status = blockPlayed;		//	The main loop can read into it again
+	gPlaybackBlock = next;
+	gPlaybackBlock->status = blockPlaying;
+	return kFrameReady;
+}
+
+//	-------------------------------------------------------------------
+//	The current frame's sound, or NULL if it has none or we are muted
+//	-------------------------------------------------------------------
+
+FFSynthPtr PlaybackFrameSound( void )
+{
+#ifndef MINI_PLAYER
+	if (gMuted)
+		return NULL;
+#endif
+		//	A frame without sound has its video right where the sound would be
+	if ((Ptr)gPlaybackBlock->sound==(Ptr)gPlaybackBlock->video)
+		return NULL;
+
+	return (FFSynthPtr)gPlaybackBlock->sound->data;
+}
+
+//	-------------------------------------------------------------------
+//	Moves to the next frame of the playing block
+//	-------------------------------------------------------------------
+
+void PlaybackNextFrame( void )
+{
+	BlockPtr blk = gPlaybackBlock;
+
+	gPlayedFrames++;
+	blk->frames_left--;
+
+	if (blk->frames_left==0)
+	{
+			//	Nothing more in this block: PlaybackGetFrame will switch
+		blk->sound = NULL;
+		blk->video = NULL;
+		blk->ticks = 1;
+		return;
+	}
+
+	blk->sound = NextDataPtrS( blk->video );
+	blk->ticks = ((short *)blk->sound)[-1];
+	blk->video = NextDataPtrV( blk->sound );
+}
 
 //	-------------------------------------------------------------------
 //	Wait for a block to be played
