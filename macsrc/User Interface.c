@@ -657,7 +657,6 @@ static eIterateChoice ApplyPlay( LibraryPtr lib, int index, Str255 fName, short 
 
 		//	Only flims that end on their initial frame can loop seamlessly
 	isLoopPoint = FlimIsLoopPoint( flim );
-	ScreenClear( gScreen );
 
 	if (!sZoomed)
 	{
@@ -665,6 +664,9 @@ static eIterateChoice ApplyPlay( LibraryPtr lib, int index, Str255 fName, short 
 		XorZoom( &sZoomedRect, ZOOM_FRAMES, TRUE );
 		sZoomed = TRUE;
 	}
+
+		//	Clear after the zoom-in, which draws over the library window
+	ScreenClear( gScreen );
 
 	fi = FlimGetInfo( flim );
 	playback_x = (gScreen->width - fi->width)/2;
