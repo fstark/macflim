@@ -386,6 +386,9 @@ class encoding_profile
   public:
     static bool profile_named(const std::string name, encoding_profile &result);
 
+    //  Names of all built-in profiles, in table order
+    static std::vector<std::string> profile_names();
+
     std::string dither_string() const;
 
     std::string description() const;

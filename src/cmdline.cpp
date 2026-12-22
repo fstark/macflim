@@ -89,7 +89,7 @@ void print_usage_to_stream(std::ostream &out, const std::string &name)
     out << std::format(usage_help_text, name, name);
 
     out << std::format("\nList of profiles names for the --profile option (default 'se30'):\n");
-    for (auto n : {"128k", "512k", "xl", "plus", "se", "portable", "se30", "perfect"})
+    for (const auto &n : encoding_profile::profile_names())
     {
         encoding_profile p;
         encoding_profile::profile_named(n, p);
