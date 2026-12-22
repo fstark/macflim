@@ -64,17 +64,44 @@ using AVFramePtr = std::unique_ptr<AVFrame, AVFrameDeleter>;
 using AVPacketPtr = std::unique_ptr<AVPacket, AVPacketDeleter>;
 } // namespace
 
+float audio_sample_as_float(const AVFrame *frame, int channel, int index)
+{
+    auto format = static_cast<AVSampleFormat>(frame->format);
+    bool planar = av_sample_fmt_is_planar(format);
+    int channels = frame->ch_layout.nb_channels;
+    const uint8_t *base = planar ? frame->extended_data[channel] : frame->extended_data[0];
+    int at = planar ? index : index * channels + channel;
+
+    switch (av_get_packed_sample_fmt(format))
+    {
+    case AV_SAMPLE_FMT_U8:
+        return (base[at] - 128) / 128.0f;
+    case AV_SAMPLE_FMT_S16:
+        return reinterpret_cast<const int16_t *>(base)[at] / 32768.0f;
+    case AV_SAMPLE_FMT_S32:
+        return reinterpret_cast<const int32_t *>(base)[at] / 2147483648.0f;
+    case AV_SAMPLE_FMT_S64:
+        return static_cast<float>(reinterpret_cast<const int64_t *>(base)[at] / 9223372036854775808.0);
+    case AV_SAMPLE_FMT_FLT:
+        return reinterpret_cast<const float *>(base)[at];
+    case AV_SAMPLE_FMT_DBL:
+        return static_cast<float>(reinterpret_cast<const double *>(base)[at]);
+    default:
+        throw flim_error(std::format("Unsupported audio sample format '{}'",
+                                     av_get_sample_fmt_name(format) ? av_get_sample_fmt_name(format) : "unknown"));
+    }
+}
+
 /// This stores a sound buffer and transform it into a suitable format for flims
 class sound_buffer
 {
     std::vector<float> data_;
-    size_t channel_count_ = 0; //  # of channels
-    size_t sample_rate_ = 0;   //  # of samples per second
+    size_t sample_rate_ = 0; //  # of samples per second
     float min_sample_;
     float max_sample_;
 
   public:
-    sound_buffer(size_t channel_count, size_t sample_rate) : channel_count_{channel_count}, sample_rate_{sample_rate} {}
+    explicit sound_buffer(size_t sample_rate) : sample_rate_{sample_rate} {}
 
     void append_silence(float duration)
     {
@@ -85,16 +112,18 @@ class sound_buffer
         }
     }
 
-    void append_samples(float **samples, size_t sample_count)
+    //  Mixes all channels of a decoded frame down to mono
+    void append_samples(const AVFrame *frame)
     {
-        for (size_t i = 0; i != sample_count; i++)
+        int channels = frame->ch_layout.nb_channels;
+        for (int i = 0; i != frame->nb_samples; i++)
         {
             float v = 0;
-            for (size_t j = 0; j != channel_count_; j++)
+            for (int j = 0; j != channels; j++)
             {
-                v += samples[j][i];
+                v += audio_sample_as_float(frame, j, i);
             }
-            data_.push_back(v / channel_count_);
+            data_.push_back(v / channels);
         }
     }
 
@@ -500,7 +529,7 @@ std::vector<sound_frame_t> decode_audio(const std::string &movie_path, timestamp
 
     auto &ctx = *ctx_opt;
     int n_channels = ctx.codec_context->ch_layout.nb_channels;
-    sound_buffer sound(n_channels, ctx.codec_context->sample_rate);
+    sound_buffer sound(ctx.codec_context->sample_rate);
 
     std::clog << std::format("Audio stream: {}Hz, {} channel(s)\n", ctx.codec_context->sample_rate, n_channels);
 
@@ -550,7 +579,7 @@ std::vector<sound_frame_t> decode_audio(const std::string &movie_path, timestamp
                 sound.append_silence(skip);
             }
         }
-        sound.append_samples((float **)f->extended_data, f->nb_samples);
+        sound.append_samples(f);
         return true;
     };
 
