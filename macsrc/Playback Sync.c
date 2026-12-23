@@ -44,6 +44,7 @@ ePlayResult FlimSyncPlay( FlimPtr flim, short playback_left, short playback_top 
 
 	ScreenClear( gScreen );
 
+	PlaybackControlsReset();
 	tick = TickCount();
 
 	for (index=0;index!=FlimGetBlockCount(flim);index++)
@@ -54,19 +55,11 @@ ePlayResult FlimSyncPlay( FlimPtr flim, short playback_left, short playback_top 
 
 		while (theResult==kDone && blk->frames_left>0)
 		{
+			PlaybackReadControls();	//	No interrupt here: read them ourselves
+			theResult = PlaybackRequest();
+
 #ifndef MINI_PLAYER
 			CheckKeys();
-
-			if (gEscape)
-			{
-				theResult = kAbort;
-			}
-			if (gSkip)
-				theResult = kSkip;
-			if (gPrevious)
-				theResult=  kPrevious;
-			if (gRestart)
-				theResult = kRestart;
 
 			ScreenLogHome( gScreen );
 			ScreenLog( gScreen, "%d %ld %ld ", index, (long)(frame++), TickCount()-tick );

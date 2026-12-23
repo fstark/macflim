@@ -5,14 +5,7 @@
 //	KEYBOARD HANDLING ROUTINES AND FLAGS
 //	-------------------------------------------------------------------
 
-extern Boolean gEscape;
-extern Boolean gSkip;
-extern Boolean gPrevious;
-extern Boolean gRestart;
-extern Boolean gPause;
 extern Boolean gMuted;
-extern Boolean gHelp;
-extern Boolean gPreferences;
 extern Boolean gDebug;
 
 //	-------------------------------------------------------------------

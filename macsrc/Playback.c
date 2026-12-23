@@ -166,6 +166,100 @@ long gStalledTicks = 0;
 static short sBusy = 0;		//	Number of playback interrupts running
 
 //	-------------------------------------------------------------------
+//	Playback controls (see Playback.h)
+//	-------------------------------------------------------------------
+
+	//	Read straight from low memory: no trap call at interrupt time
+#define LMKeyMap	((unsigned char *)0x174)	//	KeyMap: one bit per key code
+#define LMMBState	(*(unsigned char *)0x172)	//	MBState: $80 when the button is up
+#define KeyDown(k)	((LMKeyMap[(k)>>3]>>((k)&7))&1)
+
+	//	Bits of sDown
+#define kStopDown		1
+#define kPauseDown		2
+#define kSkipDown		4
+#define kRestartDown	8
+
+	//	Controls down at the previous read. Kept from one playback to the
+	//	next, so a key pressed between two flims still counts; all down at
+	//	launch, so the click or key that started the flim doesn't
+static short sDown = -1;
+static ePlayResult sRequest;	//	What the user asked, for the main loop
+static Boolean sPaused;			//	Toggled by Space
+static Boolean sStopped;		//	The interrupt has stopped
+static Boolean sReading;		//	PlaybackReadControls() is running
+
+void PlaybackControlsReset( void )
+{
+	sRequest = kDone;
+	sPaused = FALSE;
+	sStopped = FALSE;
+	sReading = FALSE;
+}
+
+void PlaybackReadControls( void )
+{
+	short down = 0;
+	short pressed;
+
+		//	Called by the main loop and by the interrupt. The interrupt can
+		//	come in the middle of the main loop's call, never the reverse:
+		//	it just skips this read
+	if (sReading)
+		return;
+	sReading = TRUE;
+
+	if (!(LMMBState & 0x80)		//	Mouse button
+		|| KeyDown( 0x35 )		//	Esc
+		|| KeyDown( 0x0c ))		//	Q
+		down |= kStopDown;
+#ifndef MINI_PLAYER
+	if (KeyDown( 0x32 )			//	`
+		|| KeyDown( 0x33 )		//	Backspace
+		|| KeyDown( 0x77 ))		//	End
+		down |= kStopDown;
+	if (KeyDown( 0x31 ))		//	Space
+		down |= kPauseDown;
+	if (KeyDown( 0x30 )			//	Tab (with Shift: previous)
+		|| KeyDown( 0x05 )		//	Right Arrow (plus)
+		|| KeyDown( 0x0d ))		//	Left Arrow (plus)
+		down |= kSkipDown;
+	if (KeyDown( 0x0f )			//	R
+		|| KeyDown( 0x24 ))		//	Return
+		down |= kRestartDown;
+#endif
+
+	pressed = down & ~sDown;	//	Just went down
+	sDown = down;
+
+	if (pressed & kStopDown)
+		sRequest = kAbort;		//	Wins over any other request
+#ifndef MINI_PLAYER
+	if (pressed & kPauseDown)
+		sPaused = !sPaused;
+	if (sRequest==kDone)
+	{
+		if (pressed & kSkipDown)
+			sRequest = KeyDown( 0x38 ) ? kPrevious : kSkip;	//	Shift
+		else if (pressed & kRestartDown)
+			sRequest = kRestart;
+	}
+#endif
+
+	sReading = FALSE;
+}
+
+ePlayResult PlaybackRequest( void )
+{
+	return sRequest;
+}
+
+Boolean PlaybackIsStopped( void )
+{
+	return sStopped;
+}
+
+//	-------------------------------------------------------------------
 //	Start of a playback interrupt: what should it do?
 //	Always call PlaybackLeave() at the end
 //	-------------------------------------------------------------------
@@ -182,16 +276,16 @@ eRun PlaybackEnter( const char *name )
 
 	sBusy++;
 
-	if (gState==stopRequestedState)
+	if (sBusy==1)
+		PlaybackReadControls();	//	Not in a call that interrupted the previous one
+
+	if (gState==stopRequestedState || sRequest==kAbort)
 	{
-		gState = stoppedState;
+		sStopped = TRUE;
 		return kRunStop;
 	}
 
-	if (gState==pauseRequestedState)
-		gState = pausedState;
-
-	if (gState==pausedState)
+	if (gState==pausedState || sPaused || sRequest!=kDone)
 		return kRunSilence;
 
 	if (sBusy>1)
@@ -284,22 +378,22 @@ void PlaybackNextFrame( void )
 }
 
 //	-------------------------------------------------------------------
-//	Wait for a block to be played
-//	Iterates until the block is ready to be played
+//	Wait for a block to be played, or for the user to ask for something
 //	Dumps the logs to the console
 //	Returns:
-//	kError, kDone, kAbort, kSkip or kRestart
+//	kDone, kAbort, kSkip, kPrevious or kRestart
 //	-------------------------------------------------------------------
 
 ePlayResult BlockWaitPlayed( BlockPtr blk )
 {
 	short status;
+	ePlayResult request;
 
 #ifdef VERBOSE
 	printf( "BlockWaitPlayed(%d)\n", blk->index);
 #endif
 
-	do
+	for (;;)
 	{
 		status = blk->status;
 		assert( status==blockPlaying || status==blockPlayed, "BlockWaitPlayed: wrong status" );
@@ -307,50 +401,20 @@ ePlayResult BlockWaitPlayed( BlockPtr blk )
 		exec_log();
 
 #ifndef MINI_PLAYER
-		CheckKeys();
-		if (gEscape)
-		{
-			return kAbort;
-		}
-		if (gSkip)
-			return kSkip;
-		if (gPrevious)
-			return kPrevious;
-		if (gRestart)
-			return kRestart;
+		CheckKeys();	//	Mute and debug
+#endif
+			//	Also read by the interrupt, which may run rarely (paused
+			//	on a Sound Driver path), but runs during disk reads
+		PlaybackReadControls();
+		request = PlaybackRequest();
+		if (request!=kDone)
+			return request;
 
-		if (gPause)
-		{
-			enum State state = gState;
-
-			gState = pausedState;
-
-			do
-			{
-				CheckKeys();
-				if (gEscape)
-					return kAbort;
-				if (gSkip)
-					return kSkip;
-				if (gPrevious)
-					return kPrevious;
-				if (gRestart)
-					return kRestart;
-			}
-			while (!gPause);
-
-            gState = playingState;
-		}
+		if (status!=blockPlaying)
+			return kDone;
 
 		gSpinCount++;
-#else
-		if (Button())
-			return kAbort;
-#endif MINI_PLAYER
-
-	}	while (status==blockPlaying);
-
-	return kDone;
+	}
 }
 
 //	-------------------------------------------------------------------
@@ -526,6 +590,7 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 		PlaybackSoundInit( &gPlayback );
 	}
 
+	PlaybackControlsReset();
 	gPlayback.init();
 	gPlaybackBlock->status = blockPlaying;
 	gState = playingState;
@@ -594,7 +659,8 @@ end:
 	gState = stopRequestedState;
 
 		//	Wait for the VBL or Sound Interrupt to acknowledge the end
-	while (gState!=stoppedState)
+		//	(it may have stopped already, on the stop key)
+	while (!PlaybackIsStopped())
 		;
 
 	dlog_str( "\n Stopped\n" );

@@ -91,14 +91,13 @@ void CheckBlock( FlimPtr flim, BlockPtr blk );
 
 
 
-//	Global state of player
+//	Global state of player, set by the main loop
+//	(the interrupt answers a stop request through PlaybackIsStopped())
 enum State
 {
 	playingState = 0,
 	stopRequestedState,
-	stoppedState,
-	pauseRequestedState,
-	pausedState
+	pausedState			//	Set by init(), until the main loop starts the playback
 };
 
 extern short gState;
@@ -119,7 +118,8 @@ extern long gStalledTicks;	//	Interrupts with no frame ready (block not read yet
 //		switch (PlaybackEnter( "NAME" ))
 //		{
 //			case kRunStop:		stop asking to be called again
-//			case kRunSilence:	output silence (paused, or still busy)
+//			case kRunSilence:	output silence (paused, waiting for the
+//								main loop, or still busy)
 //			case kRunPlay:
 //				if (PlaybackGetFrame()==kFrameReady)
 //				{
@@ -140,12 +140,41 @@ extern long gStalledTicks;	//	Interrupts with no frame ready (block not read yet
 typedef enum
 {
 	kRunPlay,		//	Play the current frame
-	kRunSilence,	//	Paused, or the previous call is still running: output silence
-	kRunStop		//	Playback is over: don't ask to be called again
+	kRunSilence,	//	Paused, waiting for the main loop, or the previous call is still running: output silence
+	kRunStop		//	Playback is over: don't ask to be called again (later calls get kRunStop too)
 }	eRun;
 
 eRun PlaybackEnter( const char *name );
 void PlaybackLeave( void );
+
+//	-------------------------------------------------------------------
+//	Playback controls
+//	-------------------------------------------------------------------
+//	The keys and the mouse button are read by PlaybackEnter(), at
+//	interrupt time: the main loop can spend seconds in a disk read,
+//	and would miss a short key press. The main loop reads them too
+//	while it waits, as the interrupt can run rarely (Sound Driver
+//	paths, when paused).
+//
+//	Stop and pause act at once. Skip, previous and restart need the
+//	disk: the playback freezes (silence) until the main loop acts on
+//	PlaybackRequest().
+//
+//	Mini MacFlim and the XCMD only have stop.
+//	-------------------------------------------------------------------
+
+	//	Before a playback starts: no request, not paused
+void PlaybackControlsReset( void );
+
+	//	Reads the keys and the mouse button (PlaybackEnter() and
+	//	BlockWaitPlayed() call it)
+void PlaybackReadControls( void );
+
+	//	What the user asked: kDone (nothing), kAbort, kSkip, kPrevious or kRestart
+ePlayResult PlaybackRequest( void );
+
+	//	The interrupt has stopped (stop requested, or the stop key)
+Boolean PlaybackIsStopped( void );
 
 typedef enum
 {
