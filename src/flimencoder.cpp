@@ -114,7 +114,7 @@ void flimencoder::make_flim(const std::string flim_pathname,
             pgm_poster_writer_->write_frame(process_poster(image), {});
     };
 
-    auto encoded = encode_images(settings, open_images, profile_.initial_mode(), profile_.loop(), observe);
+    auto encoded = encode_images(settings, open_images, profile_.starting_image(), profile_.loop(), observe);
     if (encoded.frames.empty())
         throw io_error("No image in the video", "");
     std::clog << std::format("\n**** # of input images: {}\n", encoded.image_count);

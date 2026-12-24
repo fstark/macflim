@@ -34,7 +34,7 @@ struct encoded_images
 /// open_images opens the video from its start each time it's called. The observer, if any, sees
 /// every image once.
 [[nodiscard]] encoded_images encode_images(const encoding_settings &settings,
-                                           const std::function<image_stream()> &open_images, initial_frame_mode mode,
+                                           const std::function<image_stream()> &open_images, bool with_starting_image,
                                            bool loop, const image_observer &observer = {});
 
 } // namespace macflim

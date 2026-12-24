@@ -11,13 +11,6 @@
 namespace macflim
 {
 
-enum class initial_frame_mode
-{
-    none,     // No initial frame generated
-    optional, // Generate initial frame but don't use for encoding
-    required  // Generate and use initial frame for first comparison
-};
-
 /**
  * A set of encoding parameters
  */
@@ -43,7 +36,9 @@ class encoding_profile
 
     bool silent_ = false;
 
-    initial_frame_mode initial_mode_ = initial_frame_mode::optional;
+    //  Store a starting image and encode from it. Without one, encoding starts from a black
+    //  screen, which is what players before 2.1.0 do (see docs/ENCODER.md)
+    bool starting_image_ = true;
     bool loop_ = false;
 
     std::vector<std::string> codec_specs_;
@@ -201,15 +196,14 @@ class encoding_profile
         silent_ = silent;
     }
 
-    [[nodiscard]] initial_frame_mode initial_mode() const
+    [[nodiscard]] bool starting_image() const
     {
-        return initial_mode_;
+        return starting_image_;
     }
-    void set_initial_mode(initial_frame_mode mode)
+    void set_starting_image(bool starting_image)
     {
-        initial_mode_ = mode;
+        starting_image_ = starting_image;
     }
-    void set_initial_mode(const std::string &mode);
 
     [[nodiscard]] bool loop() const
     {

@@ -15,18 +15,6 @@ void encoding_profile::set_dither(std::string dither)
         throw macflim::config_error("Wrong dither option : only 'ordered', 'error', and 'blue' are supported", dither);
 }
 
-void encoding_profile::set_initial_mode(const std::string &mode)
-{
-    if (mode == "false" || mode == "none")
-        initial_mode_ = initial_frame_mode::none;
-    else if (mode == "optional")
-        initial_mode_ = initial_frame_mode::optional;
-    else if (mode == "true" || mode == "required")
-        initial_mode_ = initial_frame_mode::required;
-    else
-        throw config_error("Invalid initial mode: must be 'none', 'optional', or 'required'", mode);
-}
-
 std::vector<std::string> encoding_profile::parse_codec_array(const char *const *codec_array)
 {
     std::vector<std::string> specs;
@@ -109,13 +97,7 @@ std::string encoding_profile::description() const
 
     cmd << " --silent " << (silent_ ? "true" : "false");
 
-    // Add initial-frame mode to description
-    const char *initial_mode_str = "optional";
-    if (initial_mode_ == initial_frame_mode::none)
-        initial_mode_str = "false";
-    else if (initial_mode_ == initial_frame_mode::required)
-        initial_mode_str = "true";
-    cmd << " --initial-frame " << initial_mode_str;
+    cmd << " --initial-frame " << (starting_image_ ? "true" : "false");
 
     cmd << " --loop " << (loop_ ? "true" : "false");
 

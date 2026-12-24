@@ -748,7 +748,7 @@ TEST_CASE("cmdline: --loop option")
     CHECK(opts.custom_profile.loop() == true);
 }
 
-TEST_CASE("cmdline: --initial-frame optional")
+TEST_CASE("cmdline: --initial-frame optional is refused")
 {
     char arg0[] = "flimmaker";
     char arg1[] = "input.mp4";
@@ -756,12 +756,11 @@ TEST_CASE("cmdline: --initial-frame optional")
     char arg3[] = "optional";
     char *argv[] = {arg0, arg1, arg2, arg3};
 
-    auto opts = parse_arguments(4, argv);
-
-    CHECK(opts.custom_profile.initial_mode() == initial_frame_mode::optional);
+    //  'optional' was removed: it made MacFlim 2.1.0 play flims against the wrong screen (#82)
+    CHECK_THROWS_AS(parse_arguments(4, argv), config_error);
 }
 
-TEST_CASE("cmdline: --initial-frame required")
+TEST_CASE("cmdline: --initial-frame true")
 {
     char arg0[] = "flimmaker";
     char arg1[] = "input.mp4";
@@ -771,7 +770,7 @@ TEST_CASE("cmdline: --initial-frame required")
 
     auto opts = parse_arguments(4, argv);
 
-    CHECK(opts.custom_profile.initial_mode() == initial_frame_mode::required);
+    CHECK(opts.custom_profile.starting_image());
 }
 
 TEST_CASE("cmdline: --flim option")
@@ -896,7 +895,7 @@ TEST_CASE("cmdline: auto watermark with --cover")
     CHECK(opts.cover_to == 28); // cover_from + 23
 }
 
-TEST_CASE("cmdline: --initial-frame none")
+TEST_CASE("cmdline: --initial-frame false")
 {
     char arg0[] = "flimmaker";
     char arg1[] = "input.mp4";
@@ -906,7 +905,7 @@ TEST_CASE("cmdline: --initial-frame none")
 
     auto opts = parse_arguments(4, argv);
 
-    CHECK(opts.custom_profile.initial_mode() == initial_frame_mode::none);
+    CHECK_FALSE(opts.custom_profile.starting_image());
 }
 
 TEST_CASE("cmdline: combined options test")
