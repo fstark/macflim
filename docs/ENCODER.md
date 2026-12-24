@@ -83,9 +83,11 @@ The frames, the TOC (each frame's size), the poster and the starting image are w
 | Options and profiles | `cmdline.cpp`, `profile.hpp` |
 | Main program | `flimmaker.cpp` |
 | Reading video and sound | `ffmpeg_reader.cpp`, `filesystem_reader.cpp` |
-| Overall encoding: poster, files, previews | `flimencoder.cpp` |
-| Starting image and loop | `flimcompressor.cpp` |
-| Time, sound per frame, targets | `compressor_helper.cpp` |
+| Overall encoding: reading images, poster, files, previews | `flimencoder.cpp` |
+| Starting image and loop | `encode_images.cpp` |
+| One pass: time, sound per frame, steps | `pass_encoder.cpp` |
+| The state a pass starts from (screen, ditherer memory) | `encoder_state.hpp` |
+| Making targets | `target_maker.hpp` |
 | Dithering and filters | `ditherer.hpp`, `grayscale.cpp`, `dithering_parameters.cpp` |
 | One step, choosing the codec | `encode_frame.cpp`, `encoding_result.hpp` |
 | Codecs | `compressor.hpp`, `ruler.hpp` |

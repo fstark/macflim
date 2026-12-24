@@ -18,12 +18,12 @@ See [ENCODER.md](ENCODER.md) for how these fit together in `flimmaker`, [PLAYBAC
 | Term | Meaning | In the code |
 |---|---|---|
 | **image** | A grayscale picture from the video, at the video's size. The encoder's input. | `grayscale` |
-| **target** | The black and white bitmap, at the flim's size, that we would like the Mac to show at a given moment. Made from an image by resizing, filtering, dithering and adding subtitles and the watermark. | `frame.source` |
+| **target** | The black and white bitmap, at the flim's size, that we would like the Mac to show at a given moment. Made from an image by resizing, filtering, dithering and adding subtitles and the watermark. | `frame.target`, `target_maker` |
 | **screen** | The bitmap the Mac actually shows. In the encoder, it's a model of the Mac's screen: certain when writing a file, a guess when streaming. | `current_fb`, `frame.result` |
 | **lag** | The difference between the screen and the target. When the byte budget is too small, the screen can't reach the target in one frame and keeps catching up on the next ones. | |
 | **word** | The unit the main codec writes: 32 pixels next to each other on one line of the screen (4 bytes). | |
 | **dithering** | Turning a grayscale picture into black and white dots. | `ditherer` |
-| **ditherer memory** | The ditherer's previous output. It's used to keep dots where they were when the picture barely changes, so still areas don't flicker and cost no bytes. | `ditherer::dithered_image_` |
+| **ditherer memory** | The ditherer's previous output. It's used to keep dots where they were when the picture barely changes, so still areas don't flicker and cost no bytes. | `encoder_state::dither_memory` |
 | **stability** | How much a dot resists changing: error must build up before it flips. More stability means fewer changes and smaller frames, at the cost of ghosting. | `stability` |
 | **starting image** | A full screen stored in the flim, shown before the first frame. Players before 2.1.0 ignore it and start from black. | `initial` |
 | **loop point** | A starting image marked as the point the flim ends on, so a player can loop it without clearing the screen. | `kFlimInitialLoopPoint` |
@@ -39,7 +39,7 @@ See [ENCODER.md](ENCODER.md) for how these fit together in `flimmaker`, [PLAYBAC
 | **step** | Encoding one move from the screen towards the target, within the budget. Every codec tries; the one that gets closest wins. The result is a frame and the new screen, which may still differ from the target. | `encode_frame` |
 | **quality** | How close a screen is to its target: the fraction of pixels that are right. | `proximity`, `quality` |
 | **visible change** | How much changing a word would show, used to choose which words to send first when the budget is short. Moving a dot by one pixel counts half as much as making a dot appear or disappear. | `ruler::distance` |
-| **pass** | A series of steps from a starting state (a screen and a ditherer memory) over all the targets. | |
+| **pass** | A series of steps from a starting state (a screen and a ditherer memory) over all the targets. | `pass_encoder`, `encoder_state` |
 | **profile** | A named set of encoding settings for a kind of Mac (`128k`, `512k`, `xl`, `plus`, `performer`, `portable`, `se`, `se30`, `perfect`): size, byte rate, dithering, codecs... | `encoding_profile` |
 
 ## Playing

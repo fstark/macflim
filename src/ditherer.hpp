@@ -63,7 +63,7 @@ class ditherer
     }
 
     //  The current dithered image
-    const grayscale current()
+    [[nodiscard]] grayscale current() const
     {
         return dithered_image_;
     }

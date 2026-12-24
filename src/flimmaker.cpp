@@ -223,7 +223,15 @@ int run_main(int argc, char **argv)
 
         std::clog << std::format("Encoding arguments :\n{}\n", opts.custom_profile.description());
 
-        auto r = create_input_reader(opts);
+        //  The first reader is opened now: it sets opts.fps, which is needed below.
+        //  The encoder may open the video again to read it a second time.
+        auto first_reader = create_input_reader(opts);
+        auto open_input = [&]() -> std::unique_ptr<input_reader>
+        {
+            if (first_reader)
+                return std::move(first_reader);
+            return create_input_reader(opts);
+        };
 
         // Decode audio separately (before video pass)
         std::vector<sound_frame_t> audio_samples;
@@ -253,7 +261,7 @@ int run_main(int argc, char **argv)
         encoder.set_poster_ts(opts.poster_ts);
         encoder.set_subtitles(subs);
 
-        encoder.make_flim(opts.flim_file, r.get(), std::move(audio_samples), w);
+        encoder.make_flim(opts.flim_file, open_input, std::move(audio_samples), w);
 
         if (opts.downloaded_file && opts.generated_cache)
         {
