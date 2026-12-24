@@ -278,9 +278,9 @@ When resizing to the target width and height, a part of the image is cropped. ``
 
 ### --loop **boolean**
 
-If true, ``flimmaker`` adds a few frames at the end of the flim, so that its last image is exactly its first one, and marks the flim as a loop point. When MacFlim plays such a flim alone with *Loop* on, it goes back to the start without clearing the screen or pausing, so the flim loops seamlessly. Use it with source videos that already loop (an animated GIF, for instance). Implies ``--initial-frame true``.
+If true, ``flimmaker`` makes the flim end exactly on its first image, and marks it as a loop point. When MacFlim plays such a flim alone with *Loop* on, it goes back to the start without clearing the screen or pausing, so the flim loops seamlessly. Use it with source videos that already loop (an animated GIF, for instance). Implies ``--initial-frame true``.
 
-At low byte rates, the screen lags behind the video, and catching up with the first image at the loop point can be visible as a short pause ([#61](https://github.com/fstark/macflim/issues/61)).
+The video is encoded twice: the second time starts from where the first one ended, which is where the loop naturally comes back to. At most a few ticks are added at the end to close the loop exactly. With ``--dither ordered``, the change at the loop point is less noticeable.
 
 ### --initial-frame **false**|**optional**|**true**
 

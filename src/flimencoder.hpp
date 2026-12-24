@@ -1,19 +1,20 @@
 #pragma once
 
+#include "bitmap.hpp"
 #include "profile.hpp"
 #include "reader.hpp"
 #include "subtitles.hpp"
 #include "writer.hpp"
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace macflim
 {
-class flimcompressor;
 struct frame;
-class flimencoder_tester; // Forward declaration for test access
 } // namespace macflim
 
 namespace macflim
@@ -21,10 +22,10 @@ namespace macflim
 
 extern bool sDebug;
 
+/// Makes a flim from a video: reads the images, encodes them (see docs/ENCODER.md), and writes
+/// the .flim file, the previews and the diagnostic images.
 class flimencoder
 {
-    friend class flimencoder_tester; // Allow test access to private methods
-
     const encoding_profile &profile_;
 
     std::unique_ptr<output_writer> pgm_poster_writer_;
@@ -41,16 +42,13 @@ class flimencoder
 
     std::string watermark_;
 
-    size_t cover_begin_; /// Begin index of cover image
-    size_t cover_end_;   /// End index of cover image
-
-    int clamp(double v, int a, int b);
-    std::vector<uint8_t> normalize_sound(std::vector<double> sound_samples, size_t len);
+    size_t cover_begin_ = 0; /// First frame written as a cover image
+    size_t cover_end_ = 0;   /// Frame after the last cover image (no covers by default)
 
     grayscale process_poster(const grayscale &poster_image);
     void write_diagnostic_pgms(const std::vector<frame> &frames);
     void write_flim_file(const std::string &pathname, const std::vector<frame> &frames, const grayscale &poster_bw,
-                         const flimcompressor &fc);
+                         const std::optional<bitmap> &starting_image);
     void write_output_frames(const std::vector<frame> &frames, const std::vector<sound_frame_t> &audio_samples,
                              const std::vector<std::unique_ptr<output_writer>> &writers);
     void write_covers(const std::vector<frame> &frames);
@@ -69,7 +67,9 @@ class flimencoder
     void set_poster_ts(double poster_ts);
     void set_subtitles(const std::vector<subtitle> &subtitles);
 
-    void make_flim(const std::string flim_pathname, input_reader *reader, std::vector<sound_frame_t> audio_samples,
+    /// open_input opens the video from its start, each time it's called
+    void make_flim(const std::string flim_pathname, const std::function<std::unique_ptr<input_reader>()> &open_input,
+                   std::vector<sound_frame_t> audio_samples,
                    const std::vector<std::unique_ptr<output_writer>> &writers);
 };
 

@@ -1,51 +1,42 @@
 #include "flimencoder.hpp"
 
 #include "bitmap.hpp"
+#include "encode_images.hpp"
+#include "errors.hpp"
 #include "file_handle.hpp"
 #include "flim.hpp"
-#include "flimcompressor.hpp"
 #include "frame.hpp"
+#include "pass_encoder.hpp"
 
-#include <cassert>
 #include <format>
 #include <numeric>
 
 namespace macflim
 {
 
-int flimencoder::clamp(double v, int a, int b)
+namespace
 {
-    int res = v + 0.5;
-    if (res < a)
-        res = a;
-    if (res > b)
-        res = b;
-    return res;
-}
 
-std::vector<uint8_t> flimencoder::normalize_sound(std::vector<double> sound_samples, size_t len)
+/// The images of the video, as the flim uses them: one out of every fps_ratio
+class image_sequence
 {
-    sound_samples.resize(len);
-    std::vector<uint8_t> res;
+    std::unique_ptr<input_reader> reader_;
+    size_t ratio_;
+    size_t read_ = 0; //  Images read from the video, kept or not
 
-    if (sound_samples.size() > 0)
-    {
-        auto mi = std::min_element(std::begin(sound_samples), std::end(sound_samples));
-        auto ma = std::max_element(std::begin(sound_samples), std::end(sound_samples));
-        double scale = std::max(::fabs(*mi), ::fabs(*ma));
-        std::transform(std::begin(sound_samples), std::end(sound_samples), std::back_inserter(res),
-                       [&](double v) { return clamp((v / scale) * 128 + 128, 0, 255); });
-        std::clog << std::format("Normalized sound: [{},{}] => [{},{}]\n", *mi, *ma,
-                                 (int)*std::min_element(std::begin(res), std::end(res)),
-                                 (int)*std::max_element(std::begin(res), std::end(res)));
-    }
-    else
-    {
-        std::clog << std::format("SOUND IS EMPTY\n");
-    }
+  public:
+    image_sequence(std::unique_ptr<input_reader> reader, size_t ratio) : reader_{std::move(reader)}, ratio_{ratio} {}
 
-    return res;
-}
+    std::optional<grayscale> next()
+    {
+        while (auto image = reader_->next())
+            if (read_++ % ratio_ == 0)
+                return *image;
+        return std::nullopt;
+    }
+};
+
+} // namespace
 
 void flimencoder::set_fps(double fps)
 {
@@ -94,82 +85,54 @@ void flimencoder::set_subtitles(const std::vector<subtitle> &subtitles)
 }
 
 //  Encode all the frames
-void flimencoder::make_flim(const std::string flim_pathname, input_reader *reader,
+void flimencoder::make_flim(const std::string flim_pathname,
+                            const std::function<std::unique_ptr<input_reader>()> &open_input,
                             std::vector<sound_frame_t> audio_samples,
                             const std::vector<std::unique_ptr<output_writer>> &writers)
 {
-    assert(reader);
+    double fps = fps_ / profile_.fps_ratio();
+    std::clog << std::format("**** fps: {}/{}={}\n", fps_, profile_.fps_ratio(), fps);
+    auto settings = encoding_settings::from_profile(profile_, watermark_, fps, subtitles_, audio_samples);
 
-    // Build a pull-callback that wraps the reader, applies fps_ratio skipping,
-    // and captures the poster grayscale at the right index.
-    size_t poster_index = poster_ts_ * fps_ / profile_.fps_ratio();
+    auto open_images = [&]() -> image_stream
+    {
+        auto images = std::make_shared<image_sequence>(open_input(), profile_.fps_ratio());
+        return [images]() { return images->next(); };
+    };
+
+    size_t poster_index = poster_ts_ * fps;
     std::clog << std::format("POSTER INDEX: {}\n", poster_index);
-
-    size_t image_count = 0;
-    grayscale poster_image(1, 1); // Will be overwritten during the sequential pass
-    bool poster_captured = false;
-    int raw_frame_index = 0;
-
-    auto next_image = [&]() -> std::optional<grayscale>
+    grayscale poster_image(1, 1);
+    auto observe = [&](size_t index, const grayscale &image)
     {
-        while (true)
-        {
-            auto next = reader->next();
-            if (!next)
-                return std::nullopt;
+        //  The poster is the image at the --poster time
+        if (index == poster_index)
+            poster_image = image;
 
-            // fps_ratio skipping: keep every Nth frame
-            int idx = raw_frame_index++;
-            if ((idx % profile_.fps_ratio()) != 0)
-                continue;
-
-            // Capture poster during the sequential pass
-            if (image_count == poster_index || (!poster_captured && image_count == 0))
-            {
-                poster_image = *next;
-                poster_captured = true;
-            }
-
-            image_count++;
-            return *next;
-        }
+        //  --pgm-poster: what the poster would look like at each image, to choose a --poster time
+        if (pgm_poster_writer_)
+            pgm_poster_writer_->write_frame(process_poster(image), {});
     };
 
-    // Peek the first grayscale to ensure we have at least one frame
-    auto first = next_image();
-    assert(first.has_value());
+    auto encoded = encode_images(settings, open_images, profile_.initial_mode(), profile_.loop(), observe);
+    if (encoded.frames.empty())
+        throw io_error("No image in the video", "");
+    std::clog << std::format("\n**** # of input images: {}\n", encoded.image_count);
 
-    // If poster is frame 0, it's already captured. Wrap in a callback that
-    // yields the first grayscale first, then continues pulling.
-    bool first_consumed = false;
-    auto next_image_with_first = [&]() -> std::optional<grayscale>
+    //  Past the end (no --poster time, and no sound to take a default from): use the image a
+    //  third of the way through, read again from the start
+    if (poster_index >= encoded.image_count)
     {
-        if (!first_consumed)
-        {
-            first_consumed = true;
-            return *first;
-        }
-        return next_image();
-    };
-
-    std::clog << std::format("**** fps: {}/{}={}\n", fps_, profile_.fps_ratio(), fps_ / profile_.fps_ratio());
-
-    auto poster_small_bw = process_poster(poster_image);
-
-    // Compress
-    flimcompressor fc{profile_.width(), profile_.height(),           next_image_with_first,
-                      audio_samples,    fps_ / profile_.fps_ratio(), subtitles_};
-
-    fc.compress(profile_, watermark_, profile_.initial_mode(), profile_.loop());
-
-    auto frames = fc.get_frames();
-
-    std::clog << std::format("\n**** # of input images: {}\n", image_count);
-
-    write_diagnostic_pgms(frames);
-    write_flim_file(flim_pathname, frames, poster_small_bw, fc);
-    write_output_frames(frames, audio_samples, writers);
-    write_covers(frames);
+        auto images = open_images();
+        for (size_t i = 0; i <= encoded.image_count / 3; i++)
+            if (auto image = images())
+                poster_image = *image;
+    }
+    auto poster_bw = process_poster(poster_image);
+    write_diagnostic_pgms(encoded.frames);
+    write_flim_file(flim_pathname, encoded.frames, poster_bw, encoded.starting_image);
+    write_output_frames(encoded.frames, audio_samples, writers);
+    write_covers(encoded.frames);
 }
 
 grayscale flimencoder::process_poster(const grayscale &poster_image)
@@ -194,10 +157,6 @@ grayscale flimencoder::process_poster(const grayscale &poster_image)
     else if (profile_.dither() == grayscale::dithering::blue_noise)
         blue_noise_dither(poster_small_bw, poster_small, previous);
 
-    write_grayscale("/tmp/poster1.pgm", poster_filtered);
-    write_grayscale("/tmp/poster2.pgm", poster_small);
-    write_grayscale("/tmp/poster3.pgm", poster_small_bw);
-
     return poster_small_bw;
 }
 
@@ -213,7 +172,7 @@ void flimencoder::write_diagnostic_pgms(const std::vector<frame> &frames)
     {
         if (pgm_diff_writer_)
         {
-            auto logimg = (*frame.result ^ *frame.source).inverted().as_image();
+            auto logimg = (*frame.result ^ *frame.target).inverted().as_image();
             pgm_diff_writer_->write_frame(logimg, {});
         }
         if (pgm_change_writer_)
@@ -224,14 +183,14 @@ void flimencoder::write_diagnostic_pgms(const std::vector<frame> &frames)
         }
         if (pgm_target_writer_)
         {
-            auto logimg = frame.source->as_image();
+            auto logimg = frame.target->as_image();
             pgm_target_writer_->write_frame(logimg, {});
         }
     }
 }
 
 void flimencoder::write_flim_file(const std::string &pathname, const std::vector<frame> &frames,
-                                  const grayscale &poster_bw, const flimcompressor &fc)
+                                  const grayscale &poster_bw, const std::optional<bitmap> &starting_image)
 {
     flim ef{comment_};
     size_t total_ticks =
@@ -242,8 +201,8 @@ void flimencoder::write_flim_file(const std::string &pathname, const std::vector
     ef.add(frames);
     ef.add_poster(poster_bw);
 
-    if (fc.get_initial())
-        ef.add_initial(*fc.get_initial(), profile_.loop()); //  A looping flim ends on its initial frame
+    if (starting_image)
+        ef.add_initial(*starting_image, profile_.loop()); //  A looping flim ends on its starting image
 
     file_handle movie_file(pathname, "wb");
     ef.write(movie_file);
@@ -287,7 +246,7 @@ void flimencoder::write_output_frames(const std::vector<frame> &frames, const st
 
 void flimencoder::write_covers(const std::vector<frame> &frames)
 {
-    for (size_t i = cover_begin_; i <= cover_end_; i++)
+    for (size_t i = cover_begin_; i < cover_end_; i++)
     {
         if (i >= frames.size())
             continue;

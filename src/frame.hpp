@@ -16,9 +16,9 @@ namespace macflim
 /// Unit of encoded data for a single screen update with video delta and audio.
 struct frame
 {
-    frame(size_t W, size_t H) : source{std::in_place, W, H}, result{std::in_place, W, H} {}
+    frame(size_t W, size_t H) : target{std::in_place, W, H}, result{std::in_place, W, H} {}
 
-    std::optional<bitmap> source; //  What we wanted to draw
+    std::optional<bitmap> target; //  What we wanted to draw
 
     size_t ticks = 0;           //  Number of ticks grayscale is displayed
     std::vector<uint8_t> video; //  Encoded video delta
@@ -28,7 +28,7 @@ struct frame
 
     frame(const bitmap &s, const size_t t, const std::vector<uint8_t> &v, const std::vector<uint8_t> &a,
           const bitmap &r)
-        : source{s}, ticks{t}, video{v}, audio{a}, result{r}
+        : target{s}, ticks{t}, video{v}, audio{a}, result{r}
     {
     }
 
