@@ -45,34 +45,21 @@ static void DoSilence( ProcPtr callback )
 	assert( silence!=NULL, "Silence buffer unallocated" );
 	pb.ioParam.ioRefNum = -4;
 	pb.ioParam.ioBuffer = (Ptr)silence;
-	pb.ioParam.ioReqCount = 370;
+	pb.ioParam.ioReqCount = kTickSamples;
 	pb.ioParam.ioCompletion = callback;
 	sound_err = PBWrite(&pb, TRUE);
 	assert( sound_err==noErr, "DoSilence: PBWrite failed" );
 }
 
 //	-------------------------------------------------------------------
-//	The nested interuption level, to count reentries
-//	-------------------------------------------------------------------
-
-static int gInter = 0;
-
-//	-------------------------------------------------------------------
-//	Perf counters
-//	-------------------------------------------------------------------
-
-long gPlayedFrames = 0;
-long gReentryCount = 0;
-long gStalledTicks = 0;
-long gSpinCount = 0;
-
-//	-------------------------------------------------------------------
-//	Callback to play a frame of sound and display a frame of video
+//	Sound completion routine: called when the previous write is done.
+//	Writes the frame's sound (all its ticks at once), then draws the
+//	frame. The next completion comes when that sound has played.
 //	-------------------------------------------------------------------
 
 static pascal void DoFrame()
 {
-	OSErr err;
+	FFSynthPtr sound;
 
 		//	Find globals for A5
 	asm
@@ -83,123 +70,35 @@ static pascal void DoFrame()
 
 	RestoreMouse();
 
-	dlog_str( "CALLBACK #" );
-	dlog_int( gPlaybackBlock->frames_left );
-	dlog_str( " " );
-
-#ifndef MINI_PLAYER
-if (gDebug)
-{
-	ScreenLogHome( gScreen );
-	ScreenLog( gScreen, "%c SND %ld/%ld BUF=%ld", (MachineIsMinimal()?'M':' '), FreeMem(), MachineGetMemory(), BufferGetSize() );
-}
-#endif
-
-		//	If request to stop, do not play sound, no more callbacks, and notify new state
-	if (gState==stopRequestedState)
+	switch (PlaybackEnter( "SND" ))
 	{
-		gState = stoppedState;
-		goto end;	//	So? Sue me.
-	}
+		case kRunStop:
+				//	No new write: we won't be called again
+			break;
 
-	if (gState==pauseRequestedState)
-	{
-		gState=pausedState;
-	}
-
-	if (gState==pausedState)
-	{
-	    DoSilence( (ProcPtr)DoFrame );
-		goto end;
-	}
-
-	if (gInter==1)
-	{
-		gReentryCount++;
-	    DoSilence( (ProcPtr)DoFrame );
-		goto end;
-	}
-
-		//	We have displayed all the frames from this block
-		//	We can now release the block
-	if (gPlaybackBlock->frames_left==0)
-	{
-			//	Last block done
-		if (GetOtherBlock( gPlaybackBlock )->status==blockClosed)
-		{
-			gPlaybackBlock->status = blockPlayed;
-		    DoSilence( (ProcPtr)DoFrame );			//	We still want to be called
-		    										//	So the main loop can move us in the stopped state
-			goto end;
-		}
-
-			//	We want to switch to the other block
-		if (GetOtherBlock( gPlaybackBlock )->status==blockReady)
-		{
-			dlog_str( "\nSWITCHING " );
-			gPlaybackBlock->status = blockPlayed;	//	Now, the main loop can start filling this block again
-			gPlaybackBlock = GetOtherBlock( gPlaybackBlock );
-			gPlaybackBlock->status = blockPlaying;
-		}
-		else
-		{
-			dlog_str( " STALLED " );
-
-			//	We have no available blocks
-			//	We don't have enough resources
+		case kRunSilence:
 			DoSilence( (ProcPtr)DoFrame );
-			gStalledTicks++;
-			goto end;
-		}
+			break;
+
+		case kRunPlay:
+			if (PlaybackGetFrame()!=kFrameReady)
+			{
+					//	Keep being called, so the main loop can stop us
+				DoSilence( (ProcPtr)DoFrame );
+				break;
+			}
+			sound = PlaybackFrameSound();
+			pb.ioParam.ioRefNum = -4;
+			pb.ioParam.ioBuffer = (Ptr)(sound ? sound : silence);
+			pb.ioParam.ioReqCount = (long)kTickSamples*gPlaybackBlock->ticks;
+			pb.ioParam.ioCompletion = (ProcPtr)DoFrame;
+			PBWrite( &pb, TRUE );
+			ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
+			PlaybackNextFrame();
+			break;
 	}
 
-		//	Play one frame of sound
-	gPlayedFrames++;
-
-	gInter++;
-
-	pb.ioParam.ioRefNum = -4;
-	
-	{
-		Ptr audio = (Ptr)gPlaybackBlock->sound->data;
-		pb.ioParam.ioReqCount = gPlaybackBlock->sound->data_size-8 /* size+header */;
-		pb.ioParam.ioCompletion = (ProcPtr)DoFrame;
-
-#ifndef MINI_PLAYER
-		if (gMuted)
-		{
-			audio = (Ptr)silence;
-		}
-#endif
-		if (audio==(Ptr)gPlaybackBlock->video)
-		{	//	No sound
-			audio = (Ptr)silence;
-			pb.ioParam.ioReqCount = 370*gPlaybackBlock->ticks;
-		}
-		pb.ioParam.ioBuffer = audio;
-	}
-
-/*	if (muted)		//	more than 5 ticks of silence are needed...
-	{
-		register int i;
-		register int c = pb.ioParam.ioReqCount;
-		register char *p = pb.ioParam.ioBuffer+6;
-		for (i=0;i!=c;i++)
-			*p++ = 128;
-	}
-*/
-	err = PBWrite(&pb, TRUE);
-	ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
-
-		//	Compute next frame
-	gPlaybackBlock->frames_left--;
-	gPlaybackBlock->sound = NextDataPtrS( gPlaybackBlock->video );
-	gPlaybackBlock->ticks = ((short *)gPlaybackBlock->sound)[-1];
-	gPlaybackBlock->video = NextDataPtrV( gPlaybackBlock->sound );
-
-	gInter--;
-
-end:
+	PlaybackLeave();
 
 	DrawMouse();
 
@@ -222,12 +121,12 @@ static void Init( void )
 	int k = 1;
 
 	assert( silence==NULL, "Silence already allocated" );
-	silence = (FFSynthPtr)MyNewPtr(2+4+370*12);
+	silence = (FFSynthPtr)MyNewPtr(2+4+kTickSamples*12);
 //	#### Is this still useful?
 	assert( silence!=NULL, "Silence allocation failed" );
 	silence->mode = ffMode;
 	silence->count = FixRatio(1,1);
-	for (i=0;i!=370*12;i++)
+	for (i=0;i!=kTickSamples*12;i++)
 		silence->waveBytes[i] = 128;
 
 	gState = pausedState;
@@ -265,8 +164,6 @@ void PlaybackSoundInit( struct Playback *playback )
 	playback->dispos = Dispos;
 }
 
-#ifndef MINI_PLAYER
-
 //	-------------------------------------------------------------------
 //	Playback with the Sound Manager double buffer
 //	-------------------------------------------------------------------
@@ -280,8 +177,6 @@ void PlaybackSoundInit( struct Playback *playback )
 //	of a frame, draws the frame. Frames of several ticks get their
 //	sound one tick at a time.
 //	-------------------------------------------------------------------
-
-#define kTickSamples 370
 
 static SndChannelPtr sChannel;
 static SndDoubleBufferHeader sHeader;
@@ -319,6 +214,38 @@ static void FillSilence( SndDoubleBufferPtr buf )
 }
 
 //	-------------------------------------------------------------------
+//	Fills a buffer with one tick of the current frame. On the frame's
+//	first tick, also gets the frame and draws it.
+//	-------------------------------------------------------------------
+
+static void PlayTick( SndDoubleBufferPtr buf )
+{
+	FFSynthPtr sound;
+
+	if (sTick==0)
+	{
+		if (PlaybackGetFrame()!=kFrameReady)
+		{
+			FillSilence( buf );		//	Keep going, so the main loop can stop us
+			return;
+		}
+		ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
+	}
+
+	sound = PlaybackFrameSound();
+	if (sound)
+		BlockMove( sound->waveBytes+(long)sTick*kTickSamples, buf->dbSoundData, kTickSamples );
+	else
+		FillSilence( buf );
+
+	if (++sTick==gPlaybackBlock->ticks)
+	{
+		sTick = 0;
+		PlaybackNextFrame();
+	}
+}
+
+//	-------------------------------------------------------------------
 //	Called by the Sound Manager when a buffer needs filling
 //	-------------------------------------------------------------------
 
@@ -336,87 +263,23 @@ static pascal void DoubleBack( SndChannelPtr chan, SndDoubleBufferPtr buf )
 	buf->dbNumFrames = kTickSamples;
 	buf->dbFlags |= dbBufferReady;
 
-	if (gDebug)
+	switch (PlaybackEnter( "SM-SND" ))
 	{
-		ScreenLogHome( gScreen );
-		ScreenLog( gScreen, "  SM-SND %ld/%ld BUF=%ld", FreeMem(), MachineGetMemory(), BufferGetSize() );
+		case kRunStop:
+			FillSilence( buf );
+			buf->dbFlags |= dbLastBuffer;	//	We won't be called again
+			break;
+
+		case kRunSilence:
+			FillSilence( buf );
+			break;
+
+		case kRunPlay:
+			PlayTick( buf );
+			break;
 	}
 
-		//	Request to stop: this is the last buffer
-	if (gState==stopRequestedState)
-	{
-		gState = stoppedState;
-		FillSilence( buf );
-		buf->dbFlags |= dbLastBuffer;
-		goto end;
-	}
-
-	if (gState==pauseRequestedState)
-		gState = pausedState;
-
-	if (gState==pausedState || gInter==1)
-	{
-		if (gInter==1)
-			gReentryCount++;
-		FillSilence( buf );
-		goto end;
-	}
-
-		//	First tick of a frame: get the frame and draw it
-	if (sTick==0)
-	{
-		if (gPlaybackBlock->frames_left==0)
-		{
-				//	Last block done
-			if (GetOtherBlock( gPlaybackBlock )->status==blockClosed)
-			{
-				gPlaybackBlock->status = blockPlayed;
-				FillSilence( buf );		//	Keep going, so the main loop can stop us
-				goto end;
-			}
-
-			if (GetOtherBlock( gPlaybackBlock )->status==blockReady)
-			{
-				gPlaybackBlock->status = blockPlayed;
-				gPlaybackBlock = GetOtherBlock( gPlaybackBlock );
-				gPlaybackBlock->status = blockPlaying;
-			}
-			else
-			{
-					//	Next block not read yet
-				gStalledTicks++;
-				FillSilence( buf );
-				goto end;
-			}
-		}
-
-		gInter++;
-		gPlayedFrames++;
-		ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
-		gInter--;
-	}
-
-		//	One tick of the frame sound
-	if ((Ptr)gPlaybackBlock->sound==(Ptr)gPlaybackBlock->video || gMuted)
-		FillSilence( buf );
-	else
-		BlockMove( gPlaybackBlock->sound->data+6+(long)sTick*kTickSamples,
-				   buf->dbSoundData, kTickSamples );
-
-		//	Last tick of the frame: move to the next frame
-	if (++sTick>=gPlaybackBlock->ticks)
-	{
-		sTick = 0;
-		gPlaybackBlock->frames_left--;
-		if (gPlaybackBlock->frames_left!=0)
-		{
-			gPlaybackBlock->sound = NextDataPtrS( gPlaybackBlock->video );
-			gPlaybackBlock->ticks = ((short *)gPlaybackBlock->sound)[-1];
-			gPlaybackBlock->video = NextDataPtrV( gPlaybackBlock->sound );
-		}
-	}
-
-end:
+	PlaybackLeave();
 
 	DrawMouse();
 
@@ -488,5 +351,3 @@ void PlaybackSoundManagerInit( struct Playback *playback )
 	playback->resume = SMResume;
 	playback->dispos = SMDispos;
 }
-
-#endif

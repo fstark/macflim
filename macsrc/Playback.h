@@ -1,4 +1,5 @@
 #include <Memory.h>
+#include <Sound.h>
 
 #include "Flim.h"
 #include "Util.h"
@@ -90,19 +91,106 @@ void CheckBlock( FlimPtr flim, BlockPtr blk );
 
 
 
-//	Global state of player
+//	Global state of player, set by the main loop
+//	(the interrupt answers a stop request through PlaybackIsStopped())
 enum State
 {
 	playingState = 0,
 	stopRequestedState,
-	stoppedState,
-	pauseRequestedState,
-	pausedState
+	pausedState			//	Set by init(), until the main loop starts the playback
 };
 
 extern short gState;
 
-extern long gSpinCount;
+//	Statistics
+extern long gSpinCount;		//	Main loop waits
+extern long gPlayedFrames;	//	Frames played
+extern long gReentryCount;	//	Interrupts that found the previous one still running
+extern long gStalledTicks;	//	Interrupts with no frame ready (block not read yet)
+
+//	-------------------------------------------------------------------
+//	Shared by the playback methods
+//	-------------------------------------------------------------------
+//	A playback method is an interrupt routine (VBL task, sound
+//	completion, or Sound Manager double-buffer callback). Each time it
+//	is called, it does:
+//
+//		switch (PlaybackEnter( "NAME" ))
+//		{
+//			case kRunStop:		stop asking to be called again
+//			case kRunSilence:	output silence (paused, waiting for the
+//								main loop, or still busy)
+//			case kRunPlay:
+//				if (PlaybackGetFrame()==kFrameReady)
+//				{
+//					output PlaybackFrameSound() for gPlaybackBlock->ticks ticks
+//					draw gPlaybackBlock->video
+//					PlaybackNextFrame();
+//				}
+//				else output silence
+//		}
+//		PlaybackLeave();
+//
+//	Only the way sound is output and the way the routine gets called
+//	again differ between methods.
+//	-------------------------------------------------------------------
+
+#define kTickSamples 370	//	Sound samples per tick (22254 Hz)
+
+typedef enum
+{
+	kRunPlay,		//	Play the current frame
+	kRunSilence,	//	Paused, waiting for the main loop, or the previous call is still running: output silence
+	kRunStop		//	Playback is over: don't ask to be called again (later calls get kRunStop too)
+}	eRun;
+
+eRun PlaybackEnter( const char *name );
+void PlaybackLeave( void );
+
+//	-------------------------------------------------------------------
+//	Playback controls
+//	-------------------------------------------------------------------
+//	The keys and the mouse button are read by PlaybackEnter(), at
+//	interrupt time: the main loop can spend seconds in a disk read,
+//	and would miss a short key press. The main loop reads them too
+//	while it waits, as the interrupt can run rarely (Sound Driver
+//	paths, when paused).
+//
+//	Stop and pause act at once. Skip, previous and restart need the
+//	disk: the playback freezes (silence) until the main loop acts on
+//	PlaybackRequest().
+//
+//	Mini MacFlim and the XCMD only have stop.
+//	-------------------------------------------------------------------
+
+	//	Before a playback starts: no request, not paused
+void PlaybackControlsReset( void );
+
+	//	Reads the keys and the mouse button (PlaybackEnter() and
+	//	BlockWaitPlayed() call it)
+void PlaybackReadControls( void );
+
+	//	What the user asked: kDone (nothing), kAbort, kSkip, kPrevious or kRestart
+ePlayResult PlaybackRequest( void );
+
+	//	The interrupt has stopped (stop requested, or the stop key)
+Boolean PlaybackIsStopped( void );
+
+typedef enum
+{
+	kFrameReady,	//	gPlaybackBlock has a frame to play
+	kFrameStalled,	//	The next block isn't read yet: output silence and retry
+	kFlimOver		//	Last block played: output silence until stopped
+}	eFrame;
+
+eFrame PlaybackGetFrame( void );
+
+	//	The current frame's sound (a Sound Driver free-form record:
+	//	kTickSamples samples per tick), or NULL if silent or muted
+FFSynthPtr PlaybackFrameSound( void );
+
+	//	The current frame has been played: move to the next one
+void PlaybackNextFrame( void );
 
 //	Initialize globals for playback
 void InitPlayback( void );
@@ -142,11 +230,9 @@ struct Playback
 void PlaybackVBLInit( struct Playback *playback );
 void PlaybackSoundInit( struct Playback *playback );
 void PlaybackVBLSoundInit( struct Playback *playback );
-#ifndef MINI_PLAYER
 	//	Sound Manager double buffer, for Sound Manager 3 (which clicks with the Sound Driver)
 Boolean PlaybackSoundManagerAvailable( void );
 void PlaybackSoundManagerInit( struct Playback *playback );
-#endif
 
 extern struct Playback gPlayback;
 

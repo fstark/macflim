@@ -24,8 +24,9 @@ Done: `make release` builds only `flimmaker`; `macsrc/` and `MacFlim Source Code
 - **Artifact at the loop point** (short pause at low byte rates, image change at `se30`): needs a two-pass encoding and an encoder refactoring, planned after v2.1.0 (#61).
 - **`ApplyPlay` clears the screen before the zoom-in animation**, instead of after (#68).
 - **Real-hardware tests on all compact Macs** (planned by Fred): Sound Driver, Plus DMA and double-buffer sound, Mini MacFlim on 128K/512K with an initial frame.
-- **Mini MacFlim and the XCMD still use the Sound Driver**, so they still crackle with Sound Manager 3 (#72).
-- **The four playback callbacks duplicate their frame and block logic** (#67), after v2.1.0.
+- **Shared playback logic (#67) and the double buffer in Mini MacFlim and the XCMD (#72)**: done, to test on hardware. Plus or SE: sound on the Plus VBL path (no click at block boundaries any more) and the Sound Driver path; Performa with Sound Manager 3: MacFlim, Mini MacFlim and the XCMD. The picture side matches the old build in maxivmac on the Sound Driver, Plus VBL sound and silent VBL paths. Update the README's 2.1.0 note ("Mini MacFlim and the HyperCard XCMD are not updated yet") in the next release notes.
+- **Playback controls read at interrupt time (#34)**: done, to test on hardware with a heavy flim (one that stalls): a short press of Esc, Space, Tab or Return must act at once, even during a disk read; Space must also resume on every playback path. Mini MacFlim and the XCMD: Esc, Q or the mouse stop. Checked in maxivmac at real speed with real key presses on the Sound Driver, Plus VBL sound and silent VBL paths, and Mini MacFlim on the Plus (including a key pressed between two loops).
+- **Mini MacFlim under System 7**: with its 512K partition it can't allocate its buffers (2.1.0 too). Fine for its 128K/512K System 6 target? Check, or raise the partition.
 - **`tests/run_tests.sh` has no `macos-arm64` reference**, so on Apple Silicon it is only a smoke test (`make test-reference`).
 - **`flimmaker` only reads yuv420p video** (GIFs, for instance, must be converted first). It now says so instead of crashing.
 - **Cleanup:** `NOTES.md` and the last line of `doit.sh` hold machine-specific paths; `release/README.md` still uses v2.0.19 as the tag example.

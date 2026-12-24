@@ -1,7 +1,6 @@
 //	-------------------------------------------------------------------
 //	VBL-driven playback with direct sound DMA writes
 //	-------------------------------------------------------------------
-//	Phase 3: Extract real audio from frame data
 //	Writes directly to SoundBase DMA buffer (high-order byte of each word)
 //	Bypasses sound driver to avoid cracking on Mac Plus/68030 systems
 //	Requires single-tick (370 byte) audio frames
@@ -28,16 +27,10 @@
 #include "Buffer.h"
 
 //	-------------------------------------------------------------------
-//	Sound buffer constants
-//	-------------------------------------------------------------------
-
-#define SOUND_BUFFER_SIZE 370		//	370 bytes per frame at 60Hz
-
-//	-------------------------------------------------------------------
 //	Static silence buffer (initialized once at startup)
 //	-------------------------------------------------------------------
 
-static unsigned char silenceBuffer[SOUND_BUFFER_SIZE];
+static unsigned char silenceBuffer[kTickSamples];
 
 //	-------------------------------------------------------------------
 //	The VBL task
@@ -55,23 +48,6 @@ typedef struct MyTaskElem
 static struct MyTaskElem taskElem;
 
 //	-------------------------------------------------------------------
-//	The nested interuption level, to count reentries
-//	-------------------------------------------------------------------
-
-static int gInter = 0;	//	Counting interruption to find re-entries
-
-//	-------------------------------------------------------------------
-//	Perf counters
-//	-------------------------------------------------------------------
-
-static long sWaitForRead = 0;
-static long sAlive = 0;
-
-//	-------------------------------------------------------------------
-
-#define noDEBUG_VBL
-
-//	-------------------------------------------------------------------
 //	Copy audio to sound DMA buffer
 //	Write to high-order byte of each word (every other byte)
 //	-------------------------------------------------------------------
@@ -81,18 +57,22 @@ static void CopyToSoundDMA( unsigned char *source )
 	Ptr soundBase = *(Ptr *)0x266;		//	SoundBase low-memory global
 	int i;
 	
-	for (i = 0; i < SOUND_BUFFER_SIZE; i++)
+	for (i = 0; i < kTickSamples; i++)
 	{
 		soundBase[i * 2] = source[i];	//	Write to high-order byte only
 	}
 }
 
 //	-------------------------------------------------------------------
-//	VBL callback with direct sound DMA writes
+//	Called at each VBL: puts the frame's sound in the sound DMA buffer,
+//	draws the frame, and asks to be called again next tick
+//	(this method is only used for single-tick flims)
 //	-------------------------------------------------------------------
 
 static pascal void DoFrameWithSound()
 {
+	FFSynthPtr sound;
+
 		//	Recover the value of A5 for access to global
 		//	from the 4 bytes before the VBL entry
     asm
@@ -101,143 +81,36 @@ static pascal void DoFrameWithSound()
         move.l -4(a0),a5
     }
 
-#ifndef MINI_PLAYER
-if (gDebug)
-{
-	ScreenLogHome( gScreen );
-	ScreenLog( gScreen, "%c VBL-SND %ld/%ld BUF=%ld", (MachineIsMinimal()?'M':' '), FreeMem(), MachineGetMemory(), BufferGetSize() );
-}
-#endif
-
-	if (gState==stopRequestedState)
+	switch (PlaybackEnter( "VBL-SND" ))
 	{
-		gState = stoppedState;
-		goto end;
-	}
-    
-		//	We want to be called next frame
-		//	But don't know when yet
-	taskElem.gTask.vblCount = 1;
+		case kRunStop:
+				//	vblCount stays at 0: we won't be called again
+			break;
 
-	if (gState==pauseRequestedState)
-	{
-		gState = pausedState;
-	}
-
-	if (gState==pausedState)
-		goto end;
-
-#ifdef DEBUG_VBL
-	ScreenLogHome( gScreen );
-	ScreenLog( gScreen, "\n\n[%ld]\n", sAlive++ );
-	ScreenLog( gScreen, "*%p [%d,%d=%dt,%d] \n",
-							gPlaybackBlock,
-							gPlaybackBlock->status,
-							gPlaybackBlock->index,
-							gPlaybackBlock->ticks,
-							gPlaybackBlock->frames_left
-							 );
-	ScreenLog( gScreen, " %p [%d,%d=%dt,%d] \n",
-							GetOtherBlock( gPlaybackBlock ),
-							GetOtherBlock( gPlaybackBlock )->status,
-							GetOtherBlock( gPlaybackBlock )->index,
-							GetOtherBlock( gPlaybackBlock )->ticks,
-							GetOtherBlock( gPlaybackBlock )->frames_left
-							);
-	ScreenLog( gScreen, "%ld \n", kludge );
-#endif
-
-	CheckBlock( NULL, gPlaybackBlock );
-	CheckBlock( NULL, GetOtherBlock( gPlaybackBlock ) );
-
-	gInter++;
-
-	if (gInter>1)
-	{
-		//	We are called too soon, we are still working, we skip one tick
-		taskElem.gTask.vblCount = 1;
-
-		ScreenFlash( gScreen, 0, 10 );
-
-		goto end;
-	}
-	
-	//	-------------------------------------------------------------------
-	//	Extract audio from block or use silence
-	//	-------------------------------------------------------------------
-	
-	{
-		unsigned char *audioSource;
-		
-		//	Check if sound exists and is exactly 1 tick
-		if (gPlaybackBlock->sound != (FrameDataPtr)gPlaybackBlock->video && 
-		    gPlaybackBlock->ticks == 1)
-		{
-			//	Use real sound data from block
-			audioSource = gPlaybackBlock->sound->data + 6;
-		}
-		else
-		{
-			//	Use silence (no sound or multi-tick frame)
-			audioSource = silenceBuffer;
-		}
-		
-		//	-------------------------------------------------------------------
-		//	Write audio directly to sound DMA buffer (minimal latency)
-		//	-------------------------------------------------------------------
-		
-		CopyToSoundDMA( audioSource );
-	}
-	
-	//	-------------------------------------------------------------------
-	//	Now handle video frame decode and block management
-	//	-------------------------------------------------------------------
-
-	if (gPlaybackBlock->frames_left==0)
-	{
-			//	Last block done
-		if (GetOtherBlock( gPlaybackBlock )->status==blockClosed)
-		{
-			gPlaybackBlock->status = blockPlayed;
-			goto end;
-		}
-	
-			//	We want to switch to the other block
-		if (GetOtherBlock( gPlaybackBlock )->status==blockReady)
-		{
-			gPlaybackBlock->status = blockPlayed;	//	Now, the main loop can start filling this block again
-			gPlaybackBlock = GetOtherBlock( gPlaybackBlock );
-			gPlaybackBlock->status = blockPlaying;
-		}
-		else
-		{
-			//	Next block is not available -- we wait
+		case kRunSilence:
 			taskElem.gTask.vblCount = 1;
-#ifdef DEBUG_VBL
-			ScreenLog( gScreen, "VBL %ld \n", sWaitForRead++ );
-#endif
-			goto end;
-		}
+			CopyToSoundDMA( silenceBuffer );
+			break;
+
+		case kRunPlay:
+			taskElem.gTask.vblCount = 1;
+			if (PlaybackGetFrame()!=kFrameReady)
+			{
+				CopyToSoundDMA( silenceBuffer );
+				break;
+			}
+			sound = PlaybackFrameSound();
+			if (sound && gPlaybackBlock->ticks==1)
+				CopyToSoundDMA( (unsigned char *)sound->waveBytes );
+			else
+				CopyToSoundDMA( silenceBuffer );
+			taskElem.gTask.vblCount = gPlaybackBlock->ticks;
+			ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
+			PlaybackNextFrame();
+			break;
 	}
 
-	taskElem.gTask.vblCount = gPlaybackBlock->ticks;
-	ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
-	gPlaybackBlock->frames_left--;
-	if (gPlaybackBlock->frames_left!=0)
-	{
-		gPlaybackBlock->sound = NextDataPtrS( gPlaybackBlock->video );
-		gPlaybackBlock->ticks = ((short *)gPlaybackBlock->sound)[-1];
-		gPlaybackBlock->video = NextDataPtrV( gPlaybackBlock->sound );
-	}
-	else
-	{
-		gPlaybackBlock->sound = NULL;
-		gPlaybackBlock->ticks = 1;
-		gPlaybackBlock->video = NULL;
-	}
-end:
-
-	gInter--;
+	PlaybackLeave();
 
 		//	Restore A5 to the value it had before entry
     asm
@@ -260,7 +133,7 @@ static void Init( void )
 	//	Initialize static silence buffer
 	//	-------------------------------------------------------------------
 
-	for (i = 0; i < SOUND_BUFFER_SIZE; i++)
+	for (i = 0; i < kTickSamples; i++)
 	{
 		silenceBuffer[i] = 128;		//	DC offset (silence)
 	}
@@ -271,7 +144,7 @@ static void Init( void )
 	
 	soundBase = *(Ptr *)0x266;		//	SoundBase low-memory global
 	
-	for (i = 0; i < SOUND_BUFFER_SIZE; i++)
+	for (i = 0; i < kTickSamples; i++)
 	{
 		soundBase[i * 2] = 128;		//	Write silence (DC offset) to high-order byte
 	}
