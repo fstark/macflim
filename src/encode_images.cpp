@@ -82,7 +82,7 @@ encoded_images encode_loop(const encoding_settings &settings, const std::functio
 } // namespace
 
 encoded_images encode_images(const encoding_settings &settings, const std::function<image_stream()> &open_images,
-                             initial_frame_mode mode, bool loop, const image_observer &observer)
+                             bool with_starting_image, bool loop, const image_observer &observer)
 {
     encoded_images result;
 
@@ -97,27 +97,24 @@ encoded_images encode_images(const encoding_settings &settings, const std::funct
         observer(0, *first);
     result.image_count = 1;
 
-    //  A loop needs a starting image, and must start encoding from it: that's what the screen
-    //  shows each time the flim restarts
+    //  A loop needs a starting image: that's what the screen shows each time the flim restarts
     if (loop)
-        mode = initial_frame_mode::required;
+        with_starting_image = true;
 
+    //  Encoding must start from the screen the player starts from: the player draws the
+    //  starting image if there is one, and starts from black otherwise. Anything else leaves
+    //  wrong pixels on the Mac wherever the encoder believes the screen is already right (#82).
     auto start = encoder_state::black(settings.W, settings.H);
-    if (mode != initial_frame_mode::none)
+    if (with_starting_image)
     {
-        auto drawn = starting_state(settings, *first);
-        result.starting_image = drawn.screen;
-
-        //  'optional' only stores it, for players since 2.1.0. Encoding still assumes a black
-        //  screen, as players before 2.1.0 ignore the starting image.
-        if (mode == initial_frame_mode::required)
-            start = drawn;
+        start = starting_state(settings, *first);
+        result.starting_image = start.screen;
     }
 
-    //  When encoding starts from the starting image, the first image is already on screen
+    //  The first image is encoded like the others, even when it's already on screen as the
+    //  starting image: it still lasts its ticks, and carries its sound
     pass_encoder pass{settings, start};
-    if (mode != initial_frame_mode::required)
-        pass.add(*first);
+    pass.add(*first);
     while (auto image = images())
     {
         if (observer)

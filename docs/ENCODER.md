@@ -66,7 +66,7 @@ This lag is why the encoder needs its own copy of the screen: what it sends depe
 
 ### 6. Starting image, loop and poster
 
-**Starting image** (`--initial-frame`): a full screen stored in the flim, which players since 2.1.0 show before the first frame, so the flim doesn't start by building up from black. It's the first target, dithered on its own. In the default mode (`optional`), it's stored but the encoder still assumes the screen starts black, so the flim plays correctly on older players too. With `true`, the encoder starts from the starting image.
+**Starting image** (`--initial-frame`): a full screen stored in the flim, which players since 2.1.0 show before the first frame, so the flim doesn't start by building up from black. It's the first target, dithered on its own. The encoder starts from the starting image, because the player does: encoding must always start from the screen the player starts from, or whatever the encoder believes is already right is never sent. With `--initial-frame false`, nothing is stored and both start from black, as players before 2.1.0 do.
 
 **Loop** (`--loop`): for flims meant to loop. The flim must end exactly on its starting image, which is marked as the loop point, so the player can restart without clearing the screen.
 

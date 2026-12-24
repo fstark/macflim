@@ -65,7 +65,7 @@ static constexpr std::string_view usage_help_text = R"(Usage
     --error-bleed PERCENT       : how much error is moved from a pixel to the neighbours.
     --filters FILTERS           : specifies a set of filters to be applied on grayscale after resizing, but before dithering
     --codec CODEC               : adds a specific codec to the encoding. The first --codec parameter clears the profile codec list
-    --initial-frame MODE        : initial frame generation: 'false'=none, 'optional'=backwards compatible (default), 'true'=required
+    --initial-frame BOOLEAN     : store a starting image and encode from it (default true). Use 'false' for players before 2.1.0
     --loop BOOLEAN              : make the flim end exactly on its first image, encoding it twice (default false, implies '--initial-frame true').
       The initial frame is marked as loop point, so players can loop the flim seamlessly
 
@@ -295,16 +295,13 @@ const std::unordered_map<std::string_view, flag_handler> &flag_dispatch_table()
          [](arg_iterator &args, program_options &opts)
          {
              auto val = std::string(args.next_value());
-             try
-             {
-                 opts.custom_profile.set_initial_mode(val);
-             }
-             catch (const config_error &)
-             {
-                 throw config_error(
-                     std::format("Invalid initial-frame mode '{}'. Use 'false', 'optional', or 'true'", val),
-                     val);
-             }
+             //  'optional' stored a starting image but encoded from black, so MacFlim 2.1.0, which
+             //  draws the starting image, played the flim against the wrong screen (#82)
+             if (val == "optional")
+                 throw config_error("'--initial-frame optional' was removed: use 'true', or 'false' for players "
+                                    "before 2.1.0",
+                                    val);
+             opts.custom_profile.set_starting_image(bool_from(val));
          }},
         {"--loop",
          [](arg_iterator &args, program_options &opts)

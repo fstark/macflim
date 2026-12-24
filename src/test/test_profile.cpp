@@ -140,25 +140,15 @@ TEST_CASE("profile: description with different dither modes")
     CHECK(desc_ordered != desc_blue);
 }
 
-TEST_CASE("profile: description with different initial modes")
+TEST_CASE("profile: description with and without a starting image")
 {
     encoding_profile p;
     REQUIRE(encoding_profile::profile_named("se30", p));
+    CHECK(p.description().find("--initial-frame true") != std::string::npos);
 
-    p.set_initial_mode("none");
-    std::string desc_none = p.description();
-    CHECK(desc_none.find("--initial-frame false") != std::string::npos);
-
-    p.set_initial_mode("required");
-    std::string desc_req = p.description();
-    CHECK(desc_req.find("--initial-frame true") != std::string::npos);
-
-    p.set_initial_mode("optional");
-    std::string desc_opt = p.description();
-    CHECK(desc_opt.find("--initial-frame optional") != std::string::npos);
+    p.set_starting_image(false);
+    CHECK(p.description().find("--initial-frame false") != std::string::npos);
 }
-
-// --- profile setters ---
 
 TEST_CASE("profile: set_filters")
 {
@@ -242,29 +232,11 @@ TEST_CASE("profile: set_dither from string")
     CHECK_THROWS_AS(p.set_dither(""), config_error);
 }
 
-TEST_CASE("profile: set_initial_mode from string")
+TEST_CASE("profile: a starting image by default")
 {
     encoding_profile p;
     REQUIRE(encoding_profile::profile_named("se30", p));
-
-    p.set_initial_mode("none");
-    CHECK(p.initial_mode() == initial_frame_mode::none);
-
-    p.set_initial_mode("false");
-    CHECK(p.initial_mode() == initial_frame_mode::none);
-
-    p.set_initial_mode("optional");
-    CHECK(p.initial_mode() == initial_frame_mode::optional);
-
-    p.set_initial_mode("required");
-    CHECK(p.initial_mode() == initial_frame_mode::required);
-
-    p.set_initial_mode("true");
-    CHECK(p.initial_mode() == initial_frame_mode::required);
-
-    // Test invalid mode string throws
-    CHECK_THROWS_AS(p.set_initial_mode("invalid"), config_error);
-    CHECK_THROWS_AS(p.set_initial_mode(""), config_error);
+    CHECK(p.starting_image());
 }
 
 TEST_CASE("profile: set_error_algorithm")
@@ -418,19 +390,14 @@ TEST_CASE("profile: set_group")
     CHECK(p.group() == true);
 }
 
-TEST_CASE("profile: set_initial_mode with enum")
+TEST_CASE("profile: set_starting_image")
 {
     encoding_profile p;
     REQUIRE(encoding_profile::profile_named("se30", p));
-
-    p.set_initial_mode(initial_frame_mode::none);
-    CHECK(p.initial_mode() == initial_frame_mode::none);
-
-    p.set_initial_mode(initial_frame_mode::optional);
-    CHECK(p.initial_mode() == initial_frame_mode::optional);
-
-    p.set_initial_mode(initial_frame_mode::required);
-    CHECK(p.initial_mode() == initial_frame_mode::required);
+    p.set_starting_image(false);
+    CHECK_FALSE(p.starting_image());
+    p.set_starting_image(true);
+    CHECK(p.starting_image());
 }
 
 TEST_CASE("profile: set_loop")

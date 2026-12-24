@@ -282,9 +282,11 @@ If true, ``flimmaker`` makes the flim end exactly on its first image, and marks 
 
 The video is encoded twice: the second time starts from where the first one ended, which is where the loop naturally comes back to. At most a few ticks are added at the end to close the loop exactly. With ``--dither ordered``, the change at the loop point is less noticeable.
 
-### --initial-frame **false**|**optional**|**true**
+### --initial-frame **boolean**
 
-The initial frame is the first image of the flim, stored in full, so that the player starts on a complete picture. ``optional`` (the default) stores it, but still encodes the flim as starting from a black screen, so that older players, which ignore it, play the flim correctly. ``true`` encodes the flim as starting from the initial frame (better first images, but older players, which start from a black screen, show an incomplete image until the flim has redrawn it). ``false`` doesn't store it.
+If true (the default), the first image of the flim is stored in full, and the flim is encoded from it, so that the player starts on a complete picture. Players before 2.1.0 ignore it and start from a black screen, so parts of the picture may stay black: use ``false`` to make flims for those players.
+
+The ``optional`` mode of 2.1.0 was removed: it encoded from a black screen while the player started from the initial frame, leaving wrong pixels on screen. Flims made with flimmaker 2.1.0's default settings should be re-encoded.
 
 ## Inspecting a flim
 

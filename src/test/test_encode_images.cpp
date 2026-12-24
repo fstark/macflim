@@ -1,5 +1,6 @@
 #include "../encode_images.hpp"
 
+#include "../decoder.hpp"
 #include "../grayscale.hpp"
 #include "../profile.hpp"
 
@@ -58,7 +59,7 @@ TEST_CASE("encode_images: a simple sequence")
     for (int i = 0; i < 5; i++)
         images.push_back(gray(i * 0.2f));
 
-    auto encoded = encode_images(settings, video_of(images), initial_frame_mode::optional, false);
+    auto encoded = encode_images(settings, video_of(images), true, false);
     CHECK(encoded.image_count == 5);
     CHECK(encoded.frames.size() > 0);
     CHECK(encoded.frames.size() <= 10); //  5 images of 2 ticks at most
@@ -68,7 +69,7 @@ TEST_CASE("encode_images: no image gives no frame")
 {
     std::vector<sound_frame_t> sound;
     auto settings = settings_for("se30", sound);
-    auto encoded = encode_images(settings, video_of({}), initial_frame_mode::optional, false);
+    auto encoded = encode_images(settings, video_of({}), true, false);
     CHECK(encoded.frames.empty());
     CHECK(encoded.image_count == 0);
 }
@@ -77,19 +78,65 @@ TEST_CASE("encode_images: a single image")
 {
     std::vector<sound_frame_t> sound(60);
     auto settings = settings_for("se30", sound);
-    auto encoded = encode_images(settings, video_of({gray(0.5f)}), initial_frame_mode::optional, false);
+    auto encoded = encode_images(settings, video_of({gray(0.5f)}), true, false);
     CHECK(encoded.frames.size() > 0);
 }
 
-TEST_CASE("encode_images: the starting image depends on the mode")
+TEST_CASE("encode_images: a starting image is stored only when asked for")
 {
     std::vector<sound_frame_t> sound(180);
     auto settings = settings_for("se30", sound);
     auto video = video_of({gray(0.5f), gray(0.5f), gray(0.5f)});
 
-    CHECK(encode_images(settings, video, initial_frame_mode::required, false).starting_image.has_value());
-    CHECK(encode_images(settings, video, initial_frame_mode::optional, false).starting_image.has_value());
-    CHECK_FALSE(encode_images(settings, video, initial_frame_mode::none, false).starting_image.has_value());
+    CHECK(encode_images(settings, video, true, false).starting_image.has_value());
+    CHECK_FALSE(encode_images(settings, video, false, false).starting_image.has_value());
+}
+
+//  A white background with a black square moving across it
+std::vector<grayscale> moving_square(size_t count)
+{
+    std::vector<grayscale> images;
+    for (size_t i = 0; i < count; i++)
+    {
+        auto img = gray(1.0f);
+        for (size_t y = 140; y < 200; y++)
+            for (size_t x = 40 * i; x < 40 * i + 60; x++)
+                img.at(x, y) = 0;
+        images.push_back(img);
+    }
+    return images;
+}
+
+//  Replays the frames the way the Mac does, from the screen it starts with, and checks that
+//  every frame leaves the screen the encoder believed it would
+void check_replay(const encoded_images &encoded, bitmap screen)
+{
+    for (const auto &f : encoded.frames)
+    {
+        if (!f.video.empty())
+            apply_delta(screen, f.video);
+        REQUIRE(f.result.has_value());
+        CHECK(screen == *f.result);
+    }
+}
+
+TEST_CASE("encode_images: the Mac shows what the encoder believes, with or without a starting image")
+{
+    //  plus inverts the whole screen to go from black to white: with a starting image drawn
+    //  first but encoding from black, the Mac ended with stripes on the background (#82)
+    std::vector<sound_frame_t> sound(240);
+    auto settings = settings_for("plus", sound, "", {}, 24.0);
+    auto video = video_of(moving_square(10));
+
+    auto with = encode_images(settings, video, true, false);
+    REQUIRE(with.starting_image.has_value());
+    check_replay(with, *with.starting_image);
+
+    auto without = encode_images(settings, video, false, false);
+    REQUIRE_FALSE(without.starting_image.has_value());
+    grayscale black(W, H);
+    fill(black, 0);
+    check_replay(without, bitmap{black});
 }
 
 TEST_CASE("encode_images: the observer sees every image once")
@@ -97,8 +144,8 @@ TEST_CASE("encode_images: the observer sees every image once")
     std::vector<sound_frame_t> sound(180);
     auto settings = settings_for("se30", sound);
     std::vector<size_t> seen;
-    auto encoded = encode_images(settings, video_of({gray(0.1f), gray(0.2f), gray(0.3f)}), initial_frame_mode::required,
-                                 true, [&](size_t index, const grayscale &) { seen.push_back(index); });
+    auto encoded = encode_images(settings, video_of({gray(0.1f), gray(0.2f), gray(0.3f)}), true, true,
+                                 [&](size_t index, const grayscale &) { seen.push_back(index); });
     CHECK(seen == std::vector<size_t>{0, 1, 2});
 }
 
@@ -107,7 +154,7 @@ TEST_CASE("encode_images: with a watermark and subtitles")
     std::vector<sound_frame_t> sound(300);
     auto settings = settings_for("se30", sound, "TEST", {subtitle{0.0, 1.0, {"Hello"}}, subtitle{1.0, 2.0, {"World"}}});
     std::vector<grayscale> images(5, gray(0.5f));
-    auto encoded = encode_images(settings, video_of(images), initial_frame_mode::optional, false);
+    auto encoded = encode_images(settings, video_of(images), true, false);
     CHECK(encoded.frames.size() > 0);
 }
 
@@ -115,8 +162,7 @@ TEST_CASE("encode_images: a loop adds frames and has a starting image")
 {
     std::vector<sound_frame_t> sound(300);
     auto settings = settings_for("se30", sound);
-    auto encoded =
-        encode_images(settings, video_of({gray(0.0f), gray(0.3f), gray(0.6f)}), initial_frame_mode::optional, true);
+    auto encoded = encode_images(settings, video_of({gray(0.0f), gray(0.3f), gray(0.6f)}), true, true);
     CHECK(encoded.frames.size() >= 2);
     CHECK(encoded.starting_image.has_value());
 }
@@ -133,7 +179,7 @@ TEST_CASE("encode_images: a loop ends exactly on the starting image")
 
     std::vector<sound_frame_t> sound(300);
     auto settings = settings_for("se30", sound);
-    auto encoded = encode_images(settings, video_of(images), initial_frame_mode::optional, true);
+    auto encoded = encode_images(settings, video_of(images), true, true);
 
     //  The player restarts on the starting image: the last frame must leave exactly that
     //  bitmap on screen
@@ -147,8 +193,7 @@ TEST_CASE("encode_images: a loop that closes in time lasts as long as the video"
     //  Three still images at 30 fps: 6 ticks, with no extra tick to close the loop
     std::vector<sound_frame_t> sound(300);
     auto settings = settings_for("se30", sound);
-    auto encoded =
-        encode_images(settings, video_of({gray(0.5f), gray(0.5f), gray(0.5f)}), initial_frame_mode::optional, true);
+    auto encoded = encode_images(settings, video_of({gray(0.5f), gray(0.5f), gray(0.5f)}), true, true);
     size_t ticks = 0;
     for (auto &f : encoded.frames)
         ticks += f.ticks;
@@ -161,15 +206,14 @@ TEST_CASE("encode_images: a loop always starts from the starting image")
     std::vector<sound_frame_t> sound(300);
     auto settings = settings_for("se30", sound);
     auto video = video_of({gray(0.5f), gray(0.5f), gray(0.5f)});
-    auto frame_count = [&](initial_frame_mode mode, bool loop)
-    { return encode_images(settings, video, mode, loop).frames.size(); };
+    auto frame_count = [&](bool with_starting_image, bool loop)
+    { return encode_images(settings, video, with_starting_image, loop).frames.size(); };
 
-    //  Encoding starts from the starting image, whatever mode is requested
-    auto looped = frame_count(initial_frame_mode::optional, true);
-    CHECK(looped == frame_count(initial_frame_mode::required, true));
-    CHECK(looped == frame_count(initial_frame_mode::none, true));
-    //  The still image is already on screen: a single extra frame closes the loop
-    CHECK(looped == frame_count(initial_frame_mode::required, false) + 1);
+    //  A loop has a starting image even when none is asked for
+    auto looped = frame_count(true, true);
+    CHECK(looped == frame_count(false, true));
+    //  A still image is already back on its starting image: closing the loop adds nothing
+    CHECK(looped == frame_count(true, false));
 }
 
 TEST_CASE("encode_images: other profiles")
@@ -179,7 +223,7 @@ TEST_CASE("encode_images: other profiles")
     for (auto name : {"se30", "plus", "512k"})
     {
         auto settings = settings_for(name, sound);
-        CHECK(encode_images(settings, video_of(images), initial_frame_mode::optional, false).frames.size() > 0);
+        CHECK(encode_images(settings, video_of(images), true, false).frames.size() > 0);
     }
 }
 
@@ -188,7 +232,7 @@ TEST_CASE("encode_images: at 60 fps each image is one tick")
     std::vector<sound_frame_t> sound(180);
     auto settings = settings_for("se30", sound, "", {}, 60.0);
     std::vector<grayscale> images(3, gray(0.5f));
-    auto encoded = encode_images(settings, video_of(images), initial_frame_mode::optional, false);
+    auto encoded = encode_images(settings, video_of(images), true, false);
     CHECK(encoded.frames.size() == 3);
 }
 
