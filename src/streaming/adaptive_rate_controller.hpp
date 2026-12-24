@@ -29,9 +29,9 @@ class adaptive_rate_controller
     void try_decrease();
     void try_increase();
 
-    static constexpr size_t WINDOW = 60;              // 1 second at 60 fps
+    static constexpr size_t WINDOW = 60;             // 1 second at 60 fps
     static constexpr size_t INCREASE_THRESHOLD = 60; // 1 clean window before increase
-    static constexpr size_t MIN_BYTERATE = 8;         // Enough for a null codec header
+    static constexpr size_t MIN_BYTERATE = 8;        // Enough for a null codec header
 
     size_t max_byterate_;
     size_t current_byterate_;

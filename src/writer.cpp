@@ -66,14 +66,8 @@ class ffmpeg_writer final : public output_writer
 #else
         const enum AVSampleFormat *p = nullptr;
 
-        avcodec_get_supported_config(
-            nullptr,
-            codec,
-            AV_CODEC_CONFIG_SAMPLE_FORMAT,
-            0,
-            reinterpret_cast<const void **>(&p),
-            nullptr
-        );
+        avcodec_get_supported_config(nullptr, codec, AV_CODEC_CONFIG_SAMPLE_FORMAT, 0,
+                                     reinterpret_cast<const void **>(&p), nullptr);
 #endif
         while (p && *p != AV_SAMPLE_FMT_NONE)
         {

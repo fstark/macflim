@@ -150,7 +150,6 @@ TEST_CASE("adaptive_rate_controller: recovery cycle — decrease then increase b
     size_t decreased = ctrl.current_byterate();
     CHECK(decreased < initial);
 
-
     //  Recover: 60 clean frames → increase
     feed_outcomes(ctrl, 60, true);
     CHECK(ctrl.current_byterate() > decreased);
