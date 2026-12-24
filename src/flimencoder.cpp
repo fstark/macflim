@@ -105,8 +105,13 @@ void flimencoder::make_flim(const std::string flim_pathname,
     grayscale poster_image(1, 1);
     auto observe = [&](size_t index, const grayscale &image)
     {
-        if (index == 0)
+        //  The poster is the image at the --poster time
+        if (index == poster_index)
             poster_image = image;
+
+        //  --pgm-poster: what the poster would look like at each image, to choose a --poster time
+        if (pgm_poster_writer_)
+            pgm_poster_writer_->write_frame(process_poster(image), {});
     };
 
     auto encoded = encode_images(settings, open_images, profile_.initial_mode(), profile_.loop(), observe);
@@ -114,6 +119,15 @@ void flimencoder::make_flim(const std::string flim_pathname,
         throw io_error("No image in the video", "");
     std::clog << std::format("\n**** # of input images: {}\n", encoded.image_count);
 
+    //  Past the end (no --poster time, and no sound to take a default from): use the image a
+    //  third of the way through, read again from the start
+    if (poster_index >= encoded.image_count)
+    {
+        auto images = open_images();
+        for (size_t i = 0; i <= encoded.image_count / 3; i++)
+            if (auto image = images())
+                poster_image = *image;
+    }
     auto poster_bw = process_poster(poster_image);
     write_diagnostic_pgms(encoded.frames);
     write_flim_file(flim_pathname, encoded.frames, poster_bw, encoded.starting_image);
@@ -232,7 +246,7 @@ void flimencoder::write_output_frames(const std::vector<frame> &frames, const st
 
 void flimencoder::write_covers(const std::vector<frame> &frames)
 {
-    for (size_t i = cover_begin_; i <= cover_end_; i++)
+    for (size_t i = cover_begin_; i < cover_end_; i++)
     {
         if (i >= frames.size())
             continue;

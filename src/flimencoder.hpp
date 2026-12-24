@@ -42,8 +42,8 @@ class flimencoder
 
     std::string watermark_;
 
-    size_t cover_begin_ = 0; /// Begin index of cover image
-    size_t cover_end_ = 0;   /// End index of cover image
+    size_t cover_begin_ = 0; /// First frame written as a cover image
+    size_t cover_end_ = 0;   /// Frame after the last cover image (no covers by default)
 
     grayscale process_poster(const grayscale &poster_image);
     void write_diagnostic_pgms(const std::vector<frame> &frames);
