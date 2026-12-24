@@ -142,6 +142,20 @@ TEST_CASE("encode_images: a loop ends exactly on the starting image")
     CHECK(*encoded.frames.back().result == *encoded.starting_image);
 }
 
+TEST_CASE("encode_images: a loop that closes in time lasts as long as the video")
+{
+    //  Three still images at 30 fps: 6 ticks, with no extra tick to close the loop
+    std::vector<sound_frame_t> sound(300);
+    auto settings = settings_for("se30", sound);
+    auto encoded =
+        encode_images(settings, video_of({gray(0.5f), gray(0.5f), gray(0.5f)}), initial_frame_mode::optional, true);
+    size_t ticks = 0;
+    for (auto &f : encoded.frames)
+        ticks += f.ticks;
+    CHECK(ticks == 6);
+    CHECK(*encoded.frames.back().result == *encoded.starting_image);
+}
+
 TEST_CASE("encode_images: a loop always starts from the starting image")
 {
     std::vector<sound_frame_t> sound(300);

@@ -64,6 +64,10 @@ class pass_encoder
     /// bitmap). It takes the time of one image. Returns the quality reached.
     double add_target(const bitmap &target);
 
+    /// Adds a single one-tick frame towards a target, without advancing to the next image.
+    /// Only after the last image: it makes the pass a tick longer. Returns the quality reached.
+    double add_tick(const bitmap &target);
+
     [[nodiscard]] const std::vector<frame> &frames() const
     {
         return frames_;

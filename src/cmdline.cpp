@@ -66,7 +66,7 @@ static constexpr std::string_view usage_help_text = R"(Usage
     --filters FILTERS           : specifies a set of filters to be applied on grayscale after resizing, but before dithering
     --codec CODEC               : adds a specific codec to the encoding. The first --codec parameter clears the profile codec list
     --initial-frame MODE        : initial frame generation: 'false'=none, 'optional'=backwards compatible (default), 'true'=required
-    --loop BOOLEAN              : add trailing frames for perfect loop (default false, implies '--initial-frame true').
+    --loop BOOLEAN              : make the flim end exactly on its first image, encoding it twice (default false, implies '--initial-frame true').
       The initial frame is marked as loop point, so players can loop the flim seamlessly
 
   Misc options:

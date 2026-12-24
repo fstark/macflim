@@ -189,6 +189,19 @@ TEST_CASE("pass_encoder: a pass can continue from where another one ended")
     }
 }
 
+TEST_CASE("pass_encoder: add_tick adds a one-tick frame")
+{
+    std::vector<sound_frame_t> sound;
+    auto settings = test_settings(30.0, sound);
+    settings.group = true;
+    pass_encoder pass{settings, encoder_state::black(W, H)};
+    pass.add(gray(0.5f));
+    auto target = *pass.frames().back().target;
+    pass.add_tick(target);
+    REQUIRE(pass.frames().size() == 2);
+    CHECK(pass.frames().back().ticks == 1);
+}
+
 TEST_CASE("pass_encoder: the end state is the last screen")
 {
     std::vector<sound_frame_t> sound;

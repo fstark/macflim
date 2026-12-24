@@ -68,6 +68,15 @@ double pass_encoder::add_target(const bitmap &target)
     return frames_.back().result->proximity(target);
 }
 
+double pass_encoder::add_tick(const bitmap &target)
+{
+    auto sound = next_sound(1);
+    auto step = encode_frame(screen_, target, settings_.codecs, settings_.byterate);
+    frames_.push_back(frame{target, 1, step.get_video_encoded_data(), sound, step.image()});
+    tick_++;
+    return frames_.back().result->proximity(target);
+}
+
 //  The sound for the next 'ticks' ticks. Past the end of the sound, ticks are silent.
 std::vector<uint8_t> pass_encoder::next_sound(size_t ticks)
 {

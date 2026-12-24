@@ -68,7 +68,11 @@ This lag is why the encoder needs its own copy of the screen: what it sends depe
 
 **Starting image** (`--initial-frame`): a full screen stored in the flim, which players since 2.1.0 show before the first frame, so the flim doesn't start by building up from black. It's the first target, dithered on its own. In the default mode (`optional`), it's stored but the encoder still assumes the screen starts black, so the flim plays correctly on older players too. With `true`, the encoder starts from the starting image.
 
-**Loop** (`--loop`): for flims meant to loop. Encoding starts from the starting image, and frames are added at the end until the screen is exactly the starting image again. The starting image is then marked as the loop point, and the player can restart without clearing the screen. Because of the lag, the screen at the end is usually far from a fully drawn image. Catching up takes time, which shows as a short pause or a change at the loop point; #61 plans to fix it with two passes.
+**Loop** (`--loop`): for flims meant to loop. The flim must end exactly on its starting image, which is marked as the loop point, so the player can restart without clearing the screen.
+
+The obvious way, starting from a fully drawn first image and catching up with it at the end, doesn't work well: because of the lag, the end of a flim is never fully drawn, and catching up all that lag at once shows as a pause at the loop point. So the video is encoded twice (#61). The first pass only finds where the loop naturally arrives: its end state, screen and ditherer memory. The second pass starts from that state, which becomes the starting image, and its last image aims directly at it instead of at its own target. The few pixels still different, if any, are closed with one-tick frames, so the loop is at most a few ticks longer than the video.
+
+More passes don't help: error diffusion is chaotic on moving pictures, and the same image dithered after a different history gets a different dot pattern. With `se30`, this shows as one image changing about twice as many pixels as usual at the loop point.
 
 **Poster**: a 128×86 picture taken from the video (a third of the way in by default), shown in the player's library.
 
@@ -96,5 +100,4 @@ The frames, the TOC (each frame's size), the poster and the starting image are w
 
 ## Planned
 
-- **#61**: encode loops in two passes, and the encoder refactoring it needs (starting state as a parameter, reading the video twice).
 - **#80**: seek points, computed from the frames after encoding.

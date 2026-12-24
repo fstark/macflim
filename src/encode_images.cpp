@@ -23,26 +23,60 @@ encoder_state starting_state(const encoding_settings &settings, const grayscale 
 }
 
 /// A looping flim restarts on its starting image without clearing the screen, so its last frame
-/// must leave exactly that bitmap on screen. Because of the lag, the screen is usually not there
-/// yet: extra frames are added until it is. Dithering the first image again would not do, as it
-/// would give a different bitmap.
-void close_loop(pass_encoder &pass, const bitmap &starting_image)
+/// must leave exactly that bitmap on screen. Adds one-tick frames until it does: each one makes
+/// the loop a tick longer, so they should be as few as possible. Returns how many were added.
+int close_loop(pass_encoder &pass, const bitmap &loop_point)
 {
-    constexpr int max_extra_frames = 100;
-    int extra_frames = 0;
-    double quality = 0.0;
-    do
+    constexpr int max_ticks = 600;
+    int ticks = 0;
+    while (pass.frames().back().result->count_differences(loop_point) != 0 && ticks < max_ticks)
     {
-        quality = pass.add_target(starting_image);
-        extra_frames++;
-    } while (quality < 1.0 && extra_frames < max_extra_frames);
+        pass.add_tick(loop_point);
+        ticks++;
+    }
 
-    if (quality < 1.0)
-        std::clog << std::format(
-            "Warning: Loop did not achieve perfect quality after {} trailing frames (quality: {})\n", max_extra_frames,
-            quality);
-    else
-        std::clog << std::format("Added {} trailing frames for perfect loop\n", extra_frames);
+    if (ticks == max_ticks)
+        std::clog << std::format("Warning: the loop could not be closed in {} ticks\n", max_ticks);
+    else if (ticks > 0)
+        std::clog << std::format("Loop closed with {} extra tick(s)\n", ticks);
+    return ticks;
+}
+
+/// Encodes a loop, once the first pass is done (#61).
+///
+/// The first pass started from a fully drawn starting image, but the end of a flim is never
+/// fully drawn: the screen lags behind the targets. Restarting on that starting image meant
+/// catching up all the lag at once, which showed as a pause at the loop point.
+///
+/// This second pass starts where the first one ended instead (screen and ditherer memory): it's
+/// where the loop naturally arrives. That state becomes the starting image, and the last image
+/// aims directly at it instead of at its own target, so the loop usually closes in the time of a
+/// normal image. More passes don't bring the end closer: error diffusion gives a different dot
+/// pattern for the same image after a different history.
+encoded_images encode_loop(const encoding_settings &settings, const std::function<image_stream()> &open_images,
+                           const encoder_state &loop_point)
+{
+    encoded_images result;
+    result.starting_image = loop_point.screen;
+    pass_encoder pass{settings, loop_point};
+
+    //  Reads one image ahead, to know which one is the last
+    auto images = open_images();
+    auto image = images();
+    while (image)
+    {
+        auto next = images();
+        result.image_count++;
+        if (next)
+            pass.add(*image);
+        else
+            pass.add_target(loop_point.screen);
+        image = std::move(next);
+    }
+
+    close_loop(pass, loop_point.screen);
+    result.frames = pass.frames();
+    return result;
 }
 
 } // namespace
@@ -92,8 +126,13 @@ encoded_images encode_images(const encoding_settings &settings, const std::funct
         pass.add(*image);
     }
 
+    //  A loop is encoded a second time, starting from where this pass ended
     if (loop)
-        close_loop(pass, *result.starting_image);
+    {
+        auto looped = encode_loop(settings, open_images, pass.end_state());
+        looped.image_count = result.image_count;
+        return looped;
+    }
 
     result.frames = pass.frames();
     return result;
