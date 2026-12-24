@@ -1,6 +1,6 @@
 # Flim file format
 
-Compression stores xor deltas between consecutive frames, compressed via vertical strip or line-copy codecs. Dithering stability keeps pixels coherent across frames, reducing delta size.
+Each frame stores the new values of the parts of the screen that change, written by vertical strip or line-copy codecs. They are not xor deltas: with xor, the Mac would have to read the screen before writing it, while new values are only written, which is faster. See [ENCODER.md](ENCODER.md) for how they are chosen. Dithering stability keeps pixels coherent across frames, reducing delta size.
 
 ## File layout
 
