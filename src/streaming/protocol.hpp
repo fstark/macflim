@@ -98,6 +98,9 @@ struct frame_header
     uint16_t ticks = 1;
 };
 
+/// Most video bytes in a frame. It has to fit in one datagram, and macOS doesn't send more than 9216 bytes
+constexpr size_t MAX_FRAME_VIDEO = 9000;
+
 /// Client feedback (client → server). Fixed 24 bytes.
 struct feedback_packet
 {

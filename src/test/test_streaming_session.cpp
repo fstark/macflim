@@ -10,6 +10,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 using namespace macflim;
@@ -58,11 +59,11 @@ frame_source make_test_source(std::vector<bitmap> targets)
 {
     auto shared = std::make_shared<std::vector<bitmap>>(std::move(targets));
     auto index = std::make_shared<size_t>(0);
-    return [shared, index]() -> std::optional<bitmap>
+    return [shared, index]() -> std::optional<timed_image>
     {
         if (*index >= shared->size())
             return std::nullopt;
-        return (*shared)[(*index)++];
+        return timed_image{(*shared)[(*index)++], 1};
     };
 }
 
@@ -104,12 +105,51 @@ TEST_CASE("streaming_session — single frame encode and send")
 
     streaming_session session(make_test_source(std::move(targets)), test_codecs(W, H), 6000, std::move(tp), W, H);
 
-    CHECK(session.step() == step_result::ok);
-    CHECK(session.step() == step_result::finished);
+    CHECK(session.step() == 1);
+    CHECK(session.step() == 0);
     CHECK(tp_ptr->sent_frames.size() == 1);
     CHECK(tp_ptr->sent_frames[0].header.seq == 1);
     CHECK(tp_ptr->sent_frames[0].header.ticks == 1);
     CHECK(!tp_ptr->sent_frames[0].video.empty());
+}
+
+TEST_CASE("streaming_session — images last as long as the source says, with bytes for all that time")
+{
+    constexpr size_t W = 512, H = 342;
+    bitmap noise(W, H);
+    noise.randomize(1);
+
+    //  Sends one image, and returns the frame
+    auto send = [&](size_t ticks, size_t byterate)
+    {
+        auto tp = std::make_unique<loopback_transport>();
+        auto *tp_ptr = tp.get();
+        bool done = false;
+        frame_source source = [&]() -> std::optional<timed_image>
+        {
+            if (std::exchange(done, true))
+                return std::nullopt;
+            return timed_image{noise, ticks};
+        };
+        streaming_session session(source, test_codecs(W, H), byterate, std::move(tp), W, H);
+        CHECK(session.step() == ticks);
+        CHECK(session.stats().ticks_sent == ticks);
+        CHECK(session.step() == 0);
+        CHECK(session.stats().ticks_sent == ticks);
+        REQUIRE(tp_ptr->sent_frames.size() == 1);
+        CHECK(tp_ptr->sent_frames[0].header.ticks == ticks);
+        return tp_ptr->sent_frames[0].video.size();
+    };
+
+    const auto one = send(1, 2000);
+    const auto three = send(3, 2000);
+    CHECK(one > 1000);
+    CHECK(one <= 2000);
+    CHECK(three > 2 * one);
+    CHECK(three <= 6000);
+
+    //  Never more than a datagram can hold
+    CHECK(send(60, 6000) <= MAX_FRAME_VIDEO);
 }
 
 TEST_CASE("streaming_session — multiple frames")
@@ -125,9 +165,9 @@ TEST_CASE("streaming_session — multiple frames")
     streaming_session session(make_test_source(std::move(targets)), test_codecs(W, H), 6000, std::move(tp), W, H);
 
     for (int i = 0; i < 10; ++i)
-        CHECK(session.step() == step_result::ok);
+        CHECK(session.step() == 1);
 
-    CHECK(session.step() == step_result::finished);
+    CHECK(session.step() == 0);
     CHECK(tp_ptr->sent_frames.size() == 10);
 
     // Sequences are monotonically increasing
@@ -192,7 +232,7 @@ TEST_CASE("streaming_session — empty source finishes immediately")
 
     streaming_session session(make_test_source({}), test_codecs(W, H), 6000, std::move(tp), W, H);
 
-    CHECK(session.step() == step_result::finished);
+    CHECK(session.step() == 0);
     CHECK(tp_ptr->sent_frames.empty());
 }
 

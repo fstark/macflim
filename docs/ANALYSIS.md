@@ -26,7 +26,7 @@ IDs (`E5`, `S1`...) are only for reference in this file.
 | Order | Item | Why |
 |---|---|---|
 | 1 | E5 black and white levels | Dots in blacks and whites, in every flim. |
-| 2 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
+| 2 | S2 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
 
 ---
 
@@ -85,8 +85,6 @@ A working prototype on a good base: a session class without threads or sockets, 
 ## Defects
 
 ### High
-
-**S1. Flims play too fast [run].** `flim_source` gives one image per *frame* and drops `ticks`. `streaming_session.cpp:43` always sends `ticks = 1`, and the server sends 60 frames per second. An `se30` flim of 600 ticks (10 s) in 250 frames was sent in 5.3 s, and would take 4.2 s if the unoptimised server kept up. Fix: `frame_source` returns the image and its duration, the server waits that long, and the budget is multiplied by it.
 
 **S2. Reordered or duplicated packets corrupt the client's screen for good [run].** `flimplayer.cpp:345` applies frames as they arrive, including late ones and duplicates, and reports them as displayed. The server replays them in order. The two screens differ, and the server doesn't know, so it never repairs them. In simulation, after 4 s of still picture:
 
@@ -148,5 +146,5 @@ Fix in the client: **drop any frame whose number isn't greater than the last one
 In a copy of `src/`, with GCC 14 on Apple Silicon. To repeat them:
 
 - E5: videos made with ffmpeg's `color` source (`black`, `white`), with `--pgm-target 'p-%03d.pgm'`.
-- S1, S3 to S6: a small Python UDP client talking to `flimstreamer`.
+- S3 to S6: a small Python UDP client talking to `flimstreamer`.
 - S2: a `transport` in memory, with a client that does what `stream_flim` does.

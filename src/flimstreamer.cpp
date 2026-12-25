@@ -4,7 +4,7 @@
 ///   flimstreamer [--port <port>] [--byterate <n>] <file.flim>
 ///
 /// Loads a .flim file, waits for a client HELLO on the given UDP port (default 5004),
-/// then streams the pre-encoded frames to the client at 60Hz, processing feedback
+/// then streams the images to the client at the speed of the flim, processing feedback
 /// to maintain pixel-perfect client state tracking and adaptive rate control.
 
 #include "codec_spec.hpp"
@@ -150,16 +150,14 @@ int run_server(const server_config &config)
         byterate = std::min(byterate, config.max_byterate);
     std::clog << std::format("Using byterate {}\n", byterate);
 
-    //  Create session and stream at 60Hz
+    //  Create session and stream at the speed of the flim
     streaming_session session(std::move(source), std::move(codecs), byterate, std::move(tp), info.width, info.height);
 
-    constexpr auto tick_duration = std::chrono::microseconds(1000000 / 60);
-    auto next_tick = std::chrono::steady_clock::now();
+    const auto start = std::chrono::steady_clock::now();
 
     while (g_running)
     {
-        auto result = session.step();
-        if (result == step_result::finished)
+        if (session.step() == 0)
         {
             std::clog << "Stream finished.\n";
             break;
@@ -169,8 +167,8 @@ int run_server(const server_config &config)
         std::clog << std::format("\rFrame {}, byterate {}, in-flight {}, dropped {}   ", s.frames_sent,
                                  s.current_byterate, s.in_flight, s.frames_dropped);
 
-        next_tick += tick_duration;
-        std::this_thread::sleep_until(next_tick);
+        //  From the start, so that errors don't add up
+        std::this_thread::sleep_until(start + std::chrono::microseconds(s.ticks_sent * 1000000 / 60));
     }
 
     auto final_stats = session.stats();

@@ -10,7 +10,7 @@
 namespace macflim
 {
 
-/// Load a .flim file and return a frame_source that yields its decoded target bitmaps.
+/// Load a .flim file and return a frame_source that yields its images, with their durations.
 [[nodiscard]] frame_source make_flim_source(std::string_view path);
 
 } // namespace macflim

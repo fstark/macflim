@@ -134,9 +134,10 @@ TEST_CASE("flim_source: gives the screen of each frame, then ends")
     auto source = make_flim_source(path);
     for (auto &f : t.frames)
     {
-        auto screen = source();
-        REQUIRE(screen.has_value());
-        CHECK(*screen == *f.result);
+        auto next = source();
+        REQUIRE(next.has_value());
+        CHECK(next->image == *f.result);
+        CHECK(next->ticks == f.ticks);
     }
     CHECK_FALSE(source().has_value());
     CHECK_FALSE(source().has_value());

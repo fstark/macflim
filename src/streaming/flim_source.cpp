@@ -27,12 +27,13 @@ frame_source make_flim_source(std::string_view path)
     auto screen = start_screen(fl);
     auto state = std::make_shared<playback>(playback{std::move(fl), std::move(frames), std::move(screen)});
 
-    return [state]() -> std::optional<bitmap>
+    return [state]() -> std::optional<timed_image>
     {
         if (state->next >= state->frames.size())
             return std::nullopt;
-        draw_frame(state->screen, state->fl, state->frames[state->next++]);
-        return state->screen;
+        const auto &frame = state->frames[state->next++];
+        draw_frame(state->screen, state->fl, frame);
+        return timed_image{state->screen, frame.ticks};
     };
 }
 

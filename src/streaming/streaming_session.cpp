@@ -2,7 +2,9 @@
 
 #include "../encode_frame.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <limits>
 
 namespace macflim
 {
@@ -21,32 +23,35 @@ streaming_session::streaming_session(frame_source source, std::vector<codec_spec
     assert(!codecs_.empty());
 }
 
-step_result streaming_session::step()
+size_t streaming_session::step()
 {
     //  Drain any pending feedback first
     process_pending_feedback();
 
-    //  Get next target bitmap from the source
+    //  Get next image from the source
     auto target = source_();
     if (!target)
-        return step_result::finished;
+        return 0;
+    const auto ticks = std::clamp<size_t>(target->ticks, 1, std::numeric_limits<uint16_t>::max());
 
     //  Encode against best-guess client screen
     bitmap client_fb = tracker_.current_client_screen();
-    size_t budget = rate_ctrl_.budget_for_next_frame();
-    encoding_result result = encode_frame(client_fb, *target, codecs_, budget);
+    //  The longer the image stays, the more bytes the client has time to receive
+    size_t budget = std::min(rate_ctrl_.budget_for_next_frame() * ticks, MAX_FRAME_VIDEO);
+    encoding_result result = encode_frame(client_fb, target->image, codecs_, budget);
 
     //  Build and send frame packet
     auto delta = result.get_video_encoded_data();
     frame_header hdr;
     hdr.seq = tracker_.next_seq();
-    hdr.ticks = 1;
+    hdr.ticks = static_cast<uint16_t>(ticks);
     transport_->send_frame(hdr, delta);
 
     //  Record delta in tracker for client state simulation
     tracker_.record_sent(std::move(delta));
 
-    return step_result::ok;
+    ticks_sent_ += ticks;
+    return ticks;
 }
 
 void streaming_session::process_pending_feedback()
@@ -85,6 +90,7 @@ void streaming_session::process_pending_feedback()
 session_stats streaming_session::stats() const
 {
     return {.frames_sent = tracker_.next_seq() - 1,
+            .ticks_sent = ticks_sent_,
             .feedbacks_processed = 0, // Could track this if needed
             .current_byterate = rate_ctrl_.current_byterate(),
             .in_flight = tracker_.in_flight_count(),

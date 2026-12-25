@@ -253,7 +253,7 @@ The server may adjust parameters (e.g. clamp byterate to what the source can sus
 ```
 [4 bytes] magic: "FLMF"
 [4 bytes] sequence number (monotonically increasing)
-[2 bytes] ticks (always 1 for group=false)
+[2 bytes] ticks: how long the image stays on screen (1/60 s)
 [N bytes] encoded video data (codec header + delta, same format as frame::serialize() video block)
 ```
 
