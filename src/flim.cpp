@@ -174,6 +174,24 @@ void flim::add_component(component_type type, const std::vector<uint8_t> &data)
     blobs_.push_back(data);
 }
 
+void flim::set_component(component_type type, const std::vector<uint8_t> &data)
+{
+    const auto t = static_cast<uint16_t>(type);
+    for (size_t i = 0; i < components_.size(); i++)
+        if (components_[i].type != i)
+            throw flim_error(
+                std::format("Component {} is of type {}: components are not in order", i, components_[i].type));
+    if (t < components_.size())
+    {
+        components_[t].size = static_cast<uint32_t>(data.size());
+        blobs_[t] = data;
+        return;
+    }
+    while (components_.size() < t)
+        add_component(static_cast<component_type>(components_.size()), {});
+    add_component(type, data);
+}
+
 void flim::add(const flim_info &fi)
 {
     std::vector<uint8_t> data;

@@ -7,6 +7,7 @@
 #include "flim.hpp"
 #include "frame.hpp"
 #include "pass_encoder.hpp"
+#include "seek.hpp"
 
 #include <format>
 #include <numeric>
@@ -189,6 +190,11 @@ void flimencoder::write_diagnostic_pgms(const std::vector<frame> &frames)
     }
 }
 
+void flimencoder::set_seek_interval(double seconds)
+{
+    seek_interval_ = seconds;
+}
+
 void flimencoder::write_flim_file(const std::string &pathname, const std::vector<frame> &frames,
                                   const grayscale &poster_bw, const std::optional<bitmap> &starting_image)
 {
@@ -203,6 +209,16 @@ void flimencoder::write_flim_file(const std::string &pathname, const std::vector
 
     if (starting_image)
         ef.add_initial(*starting_image, profile_.loop()); //  A looping flim ends on its starting image
+
+    if (seek_interval_ > 0)
+    {
+        auto movie = index_movie(ef);
+        auto seek_frames =
+            choose_seek_frames(ef, movie, static_cast<size_t>(seek_interval_ * 60 + 0.5), seek_placement::regular);
+        auto data = serialize_seek_points(make_seek_points(ef, movie, seek_frames));
+        ef.set_component(component_type::seek, data);
+        std::clog << std::format("{} seek points: {} bytes\n", seek_frames.size(), data.size());
+    }
 
     file_handle movie_file(pathname, "wb");
     ef.write(movie_file);

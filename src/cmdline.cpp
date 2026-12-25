@@ -68,6 +68,7 @@ static constexpr std::string_view usage_help_text = R"(Usage
     --initial-frame BOOLEAN     : store a starting image and encode from it (default true). Use 'false' for players before 2.1.0
     --loop BOOLEAN              : make the flim end exactly on its first image, encoding it twice (default false, implies '--initial-frame true').
       The initial frame is marked as loop point, so players can loop the flim seamlessly
+    --seek SECONDS              : adds seek points at most SECONDS apart, so players can start anywhere (default 0: none)
 
   Misc options:
     --watermark STRING          : adds the string to the upper left corner of the generated flim for identification purposes.
@@ -81,7 +82,13 @@ static constexpr std::string_view usage_help_text = R"(Usage
     --poster [FILE]             : extracts the poster as pgm (default 'out.pgm')
     --initial [FILE]            : extracts the initial frame as pgm (default 'out.pgm')
     --frame N [--raw]           : dumps frame N
+    --screen N [FILE]           : writes the screen before frame N is drawn as pgm (default 'out.pgm')
     --set-loop BOOLEAN          : marks the initial frame as loop point (or not), modifying the file
+    --add-seek [SECONDS]        : adds (or replaces) seek points at most SECONDS apart (default 2), modifying the file
+    --seek-placement PLACEMENT  : 'regular' (default) or 'smallest' (fewer bytes before packing), for --add-seek
+    --seek-analysis [LIST]      : measures seek points for a list of intervals in seconds (default '2,5,10,20')
+    --check-seek [N]            : checks that seeking to every seek point and to N random frames (default 1000)
+      gives the screen of a normal playback
 )";
 
 void print_usage_to_stream(std::ostream &out, const std::string &name)
@@ -306,6 +313,14 @@ const std::unordered_map<std::string_view, flag_handler> &flag_dispatch_table()
         {"--loop",
          [](arg_iterator &args, program_options &opts)
          { opts.custom_profile.set_loop(bool_from(args.next_value())); }},
+        {"--seek",
+         [](arg_iterator &args, program_options &opts)
+         {
+             auto val = args.next_value();
+             opts.seek_interval = std::stod(std::string(val));
+             if (opts.seek_interval < 0)
+                 throw config_error("Seek interval must be positive, or 0 for no seek points", std::string(val));
+         }},
         {"--version",
          []([[maybe_unused]] arg_iterator &args, [[maybe_unused]] program_options &opts)
          {

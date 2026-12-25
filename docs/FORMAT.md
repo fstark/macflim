@@ -54,6 +54,28 @@ Used to initialize the framebuffer before playback. `flimmaker --loop` sets the 
 
 Players that do not know a format must ignore the initial frame. Players before v2.1 ignore this component entirely.
 
+### 0x05: seek points
+
+Lets a player start anywhere in the flim (#80). A seek point at frame K holds the part of the screen before frame K is drawn that the frames from K to the next seek point never write. To start at a seek point, a player draws the seek point before it, then replays the frames in between, as fast as it can and without sound: every byte of the screen then holds the last value written to it, or its value from the seek point, with the inversions of the frames applied to both. The start of the flim (initial frame, or black) is a seek point at frame 0 that holds the whole screen. Normal playback reads nothing from this component.
+
+    2 bytes: format (0x0000: z32 video data packed with PackBits)
+    2 bytes: reserved (0)
+    4 bytes: count of seek points
+    For each seek point, sorted by frame:
+        4 bytes: frame
+        4 bytes: tick at which that frame is drawn
+        4 bytes: size of its packed data
+        4 bytes: size of its unpacked data
+    The packed data of each seek point, in the same order, each of even size
+
+Unpacked, a seek point is video data as a frame holds it: a z32 codec header (`00 00 00 02`) then z32 runs, none crossing the bottom of a column. PackBits is the Mac toolbox's: a byte n then n+1 bytes (n from 0 to 127), or a byte -n then a byte repeated n+1 times (n from 1 to 127), -128 being a no-op.
+
+Players want component i to be of type i: a flim with seek points but no initial frame has an empty initial frame component (size 0, ignored).
+
+`flimmaker --seek SECONDS` adds seek points at most SECONDS apart when encoding. `flimmaker FILE.flim --add-seek [SECONDS]` adds them to an existing flim (default 2 seconds), `--check-seek` checks that seeking gives the screen of a normal playback, and `--seek-analysis` measures the cost of different intervals.
+
+On Sweet Dreams (`samples/`), seek points every 2 seconds cost 1% of the movie at `plus`, 0.6% at `se`, 0.1% at `se30` and 5% at `512k` (silent, so a small movie). The static parts of the screen are in every seek point: packing makes them about ten times smaller.
+
 ## Definitions
 
 **Tick**: 1/60th of a second. 370 bytes of 8-bit unsigned audio per tick (≈22050 Hz).

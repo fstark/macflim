@@ -31,6 +31,7 @@ struct program_options
     int cover_from = -1;
     int cover_to = -1;
     double fps = 24.0;
+    double seek_interval = 0; //  Seconds between seek points, 0 for none
 
     std::string watermark = "";
     bool auto_watermark = false;

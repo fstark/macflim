@@ -260,6 +260,7 @@ int run_main(int argc, char **argv)
         encoder.set_pgm_target_pattern(opts.target_pattern);
         encoder.set_poster_ts(opts.poster_ts);
         encoder.set_subtitles(subs);
+        encoder.set_seek_interval(opts.seek_interval);
 
         encoder.make_flim(opts.flim_file, open_input, std::move(audio_samples), w);
 

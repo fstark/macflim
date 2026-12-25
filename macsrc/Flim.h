@@ -178,6 +178,40 @@ Boolean FlimIsLoopPoint( FlimPtr flim );
 
 Boolean FlimReadInitialFrame( FlimPtr flim, short *width, short *height, Ptr *pixels, Size *pixelSize );
 
+//	-------------------------------------------------------------------
+//	SEEK POINTS (#80, see seek.hpp in flimmaker for the format)
+//	-------------------------------------------------------------------
+//	A seek point at frame K holds the part of the screen at frame K
+//	that the frames up to the next seek point never write. To start
+//	playing at a seek point, draw the seek point before it, then
+//	replay the frames in between, without sound. The start of the
+//	flim (initial frame or black) is a seek point at frame 0.
+//	Nothing is read when the flim plays without seeking.
+//	-------------------------------------------------------------------
+
+	//	TRUE if the flim has seek points (O(1), no I/O)
+Boolean FlimHasSeekPoints( FlimPtr flim );
+
+struct FlimSeek
+{
+	long fromFrame;		//	First frame to replay, after drawing the seek point
+	long toFrame;		//	Frame to start playing at (fromFrame to toFrame-1 are replayed)
+	long toTick;		//	Tick of toFrame
+	Size dataSize;		//	Size of the seek point to draw, unpacked at the start of the buffer
+						//	(video data for ScreenUncompressFrame). 0: draw the start of the flim
+};
+
+	//	Finds where to start playing for targetTick: the first seek point at or
+	//	after it if forward, else the last one at or before it (or the start of
+	//	the flim), and unpacks the seek point to draw in buffer.
+	//	Returns FALSE if there is none, or if buffer is too small.
+Boolean FlimSeekFind( FlimPtr flim, long targetTick, Boolean forward, Ptr buffer, Size bufferSize, struct FlimSeek *seek );
+
+	//	Index of the block that holds frame, and number of frames before it
+	//	in that block (*skip). Places the file at the start of that block, for
+	//	FlimReadBlock
+int FlimSeekFrame( FlimPtr flim, long frame, short *skip );
+
 
 
 

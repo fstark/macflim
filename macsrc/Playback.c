@@ -127,6 +127,28 @@ void FlimReadBlock( FlimPtr flim, int index, BlockPtr blk )
 }
 
 //	-------------------------------------------------------------------
+//	Moves a block to its next frame
+//	-------------------------------------------------------------------
+
+static void BlockNextFrame( BlockPtr blk )
+{
+	blk->frames_left--;
+
+	if (blk->frames_left==0)
+	{
+			//	Nothing more in this block: PlaybackGetFrame will switch
+		blk->sound = NULL;
+		blk->video = NULL;
+		blk->ticks = 1;
+		return;
+	}
+
+	blk->sound = NextDataPtrS( blk->video );
+	blk->ticks = ((short *)blk->sound)[-1];
+	blk->video = NextDataPtrV( blk->sound );
+}
+
+//	-------------------------------------------------------------------
 //	Set the block state to playing
 //	-------------------------------------------------------------------
 
@@ -179,6 +201,14 @@ static short sBusy = 0;		//	Number of playback interrupts running
 #define kPauseDown		2
 #define kSkipDown		4
 #define kRestartDown	8
+#define kBackDown		16
+#define kForwardDown	32
+#define kDigitDown		64
+
+#ifndef MINI_PLAYER
+	//	Key codes of digits 0 to 9
+static unsigned char sDigitKeys[10] = { 0x1d, 0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1a, 0x1c, 0x19 };
+#endif
 
 	//	Controls down at the previous read. Kept from one playback to the
 	//	next, so a key pressed between two flims still counts; all down at
@@ -188,6 +218,17 @@ static ePlayResult sRequest;	//	What the user asked, for the main loop
 static Boolean sPaused;			//	Toggled by Space
 static Boolean sStopped;		//	The interrupt has stopped
 static Boolean sReading;		//	PlaybackReadControls() is running
+
+	//	Position in the flim: the next frame to draw, and its tick
+static long sFrame;
+static long sTick;
+static long sFrameCount;		//	Frames of the flim playing
+
+	//	Seeking (only if the flim has seek points)
+static Boolean sSeekable;
+static long sTotalTicks;
+static long sSeekTick;			//	Where the user asked to go
+static Boolean sSeekForward;
 
 void PlaybackControlsReset( void )
 {
@@ -201,6 +242,10 @@ void PlaybackReadControls( void )
 {
 	short down = 0;
 	short pressed;
+#ifndef MINI_PLAYER
+	short digit = -1;
+	short i;
+#endif
 
 		//	Called by the main loop and by the interrupt. The interrupt can
 		//	come in the middle of the main loop's call, never the reverse:
@@ -227,6 +272,21 @@ void PlaybackReadControls( void )
 	if (KeyDown( 0x0f )			//	R
 		|| KeyDown( 0x24 ))		//	Return
 		down |= kRestartDown;
+	if (sSeekable)
+	{
+		if (KeyDown( 0x7b )			//	Left Arrow (ADB)
+			|| KeyDown( 0x2b ))		//	,
+			down |= kBackDown;
+		if (KeyDown( 0x7c )			//	Right Arrow (ADB)
+			|| KeyDown( 0x2f ))		//	.
+			down |= kForwardDown;
+		for (i=0;i!=10;i++)
+			if (KeyDown( sDigitKeys[i] ))
+			{
+				digit = i;
+				down |= kDigitDown;
+			}
+	}
 #endif
 
 	pressed = down & ~sDown;	//	Just went down
@@ -243,6 +303,23 @@ void PlaybackReadControls( void )
 			sRequest = KeyDown( 0x38 ) ? kPrevious : kSkip;	//	Shift
 		else if (pressed & kRestartDown)
 			sRequest = kRestart;
+		else if (pressed & (kBackDown|kForwardDown))
+		{
+				//	10 seconds, a minute with Shift
+			long delta = KeyDown( 0x38 ) ? 3600 : 600;
+
+			sSeekForward = (pressed & kForwardDown)!=0;
+			sSeekTick = sSeekForward ? sTick+delta : sTick-delta;
+			if (sSeekTick<0)
+				sSeekTick = 0;
+			sRequest = kSeek;
+		}
+		else if (pressed & kDigitDown)
+		{
+			sSeekForward = FALSE;
+			sSeekTick = sTotalTicks/10*digit;
+			sRequest = kSeek;
+		}
 	}
 #endif
 
@@ -358,23 +435,14 @@ FFSynthPtr PlaybackFrameSound( void )
 
 void PlaybackNextFrame( void )
 {
-	BlockPtr blk = gPlaybackBlock;
-
 	gPlayedFrames++;
-	blk->frames_left--;
 
-	if (blk->frames_left==0)
-	{
-			//	Nothing more in this block: PlaybackGetFrame will switch
-		blk->sound = NULL;
-		blk->video = NULL;
-		blk->ticks = 1;
-		return;
-	}
+		//	Where we are in the flim, for seeking (a looping flim starts again)
+	sTick += gPlaybackBlock->ticks;
+	if (++sFrame==sFrameCount)
+		sFrame = sTick = 0;
 
-	blk->sound = NextDataPtrS( blk->video );
-	blk->ticks = ((short *)blk->sound)[-1];
-	blk->video = NextDataPtrV( blk->sound );
+	BlockNextFrame( gPlaybackBlock );
 }
 
 //	-------------------------------------------------------------------
@@ -499,6 +567,70 @@ static Boolean ApplyInitialFrameIfPresent( FlimPtr flim )
 	return TRUE;
 }
 
+#ifndef MINI_PLAYER
+
+//	-------------------------------------------------------------------
+//	Draws frames from to to-1 as fast as possible, without sound
+//	(playback is stopped: the buffers are free)
+//	-------------------------------------------------------------------
+
+static void ReplayFrames( FlimPtr flim, long from, long to )
+{
+	short skip;
+	int index = FlimSeekFrame( flim, from, &skip );
+	BlockPtr blk = FlimInitBlock( flim, BufferGet(0) );
+	long frame = from;
+
+	while (frame<to)
+	{
+		FlimReadBlock( flim, index++, blk );
+		while (skip--)
+			BlockNextFrame( blk );
+		skip = 0;
+
+		while (blk->frames_left && frame<to)
+		{
+			ScreenUncompressFrame( gScreen, (char *)blk->video->data );
+			BlockNextFrame( blk );
+			frame++;
+		}
+	}
+}
+
+//	-------------------------------------------------------------------
+//	Draws the screen at the seek point the user asked for, and returns
+//	its frame and tick. FALSE if there is none
+//	-------------------------------------------------------------------
+
+static Boolean SeekScreen( FlimPtr flim, long *frame, long *tick )
+{
+	struct FlimSeek seek;
+	Ptr buffer = BufferGet( 1 );
+
+	if (!FlimSeekFind( flim, sSeekTick, sSeekForward, buffer, BufferGetSize(), &seek ))
+		return FALSE;
+
+		//	The whole flim is drawn again: take the mouse out of the way
+		//	(the caller puts it back)
+	RestoreMouse();
+
+	if (seek.dataSize==0)
+	{
+		if (!ApplyInitialFrameIfPresent( flim ))
+			ScreenClearVideo( gScreen );
+	}
+	else
+		ScreenUncompressFrame( gScreen, buffer );
+
+	ReplayFrames( flim, seek.fromFrame, seek.toFrame );
+
+	*frame = seek.toFrame;
+	*tick = seek.toTick;
+	return TRUE;
+}
+
+#endif
+
 //	-------------------------------------------------------------------
 //	Plays a file (internal, with loop control)
 //	-------------------------------------------------------------------
@@ -513,6 +645,10 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 	ePlayResult theResult;
 	int index;
 	struct FlimInfo *flimInfo;
+	long startFrame = 0;	//	Frame to start playing at, the screen showing what is before it
+	long startTick = 0;
+	int startBlock;
+	short skip;
 
 	assert( gScreen!=NULL, "Call InitPlayback" );
 	
@@ -545,8 +681,15 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 		ScreenClearVideo( gScreen );
 	DrawMouse();	//	The mouse has been removed, put it back
 
-		//	Start of flim
-	FlimSeekStart( flim );
+#ifndef MINI_PLAYER
+	sSeekable = FlimHasSeekPoints( flim );
+	sTotalTicks = flimInfo->ticks;
+#endif
+	sFrameCount = flimInfo->frameCount;
+
+play_from:
+		//	Block of the first frame
+	startBlock = FlimSeekFrame( flim, startFrame, &skip );
 
 		//	Allocate block2
 	gBlock1 = FlimInitBlock( flim, BufferGet(0) );
@@ -556,7 +699,11 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 	dlog_str( "\nFlimReadBlock(0)\n" );
 	exec_log();
 	gReadBlock = GetFirstBlock();
-	FlimReadBlock( flim, 0, gReadBlock );
+	FlimReadBlock( flim, startBlock, gReadBlock );
+	while (skip--)
+		BlockNextFrame( gReadBlock );
+	sFrame = startFrame;
+	sTick = startTick;
 	
 		//	This will be the first playback block
 	gPlaybackBlock = gReadBlock;
@@ -590,7 +737,14 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 		PlaybackSoundInit( &gPlayback );
 	}
 
-	PlaybackControlsReset();
+	{
+			//	A seek keeps the pause: one can look at where it went
+		Boolean paused = sPaused;
+
+		PlaybackControlsReset();
+		if (theResult==kSeek)
+			sPaused = paused;
+	}
 	gPlayback.init();
 	gPlaybackBlock->status = blockPlaying;
 	gState = playingState;
@@ -600,8 +754,9 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 	CheckBlock( flim, gBlock1 );
 	CheckBlock( flim, gBlock2 );
 
+	index = startBlock+1;
 loop_start:
-	for (index=1;index!=FlimGetBlockCount( flim );index++)
+	for (;index!=FlimGetBlockCount( flim );index++)
 	{
 			//	Goal is to load the block 'index' from the disk into gReadBlock and start playing it
 	
@@ -641,6 +796,7 @@ loop_start:
 		theResult = BlockWaitPlayed( gReadBlock );
 		if (theResult!=kDone)
 			goto end;
+		index = 1;
 		goto loop_start;
 	}
 
@@ -673,6 +829,39 @@ end:
 
 	gPlayback.dispos();
 
+#ifndef MINI_PLAYER
+	if (theResult==kSeek)
+	{
+		if (SeekScreen( flim, &startFrame, &startTick ))
+			DrawMouse();
+		else
+		{
+				//	Nowhere to go (forward, after the last seek point): go on.
+				//	With single-tick frames, the screen shows what is before
+				//	sFrame. Otherwise, the Sound Manager may have drawn sFrame
+				//	already (it draws a frame on its first tick and moves to the
+				//	next one after its last): go to the seek point before
+			startFrame = sFrame;
+			startTick = sTick;
+			if (!FlimGetIsSingleTick( flim ))
+			{
+				sSeekTick = sTick;
+				sSeekForward = FALSE;
+				if (!SeekScreen( flim, &startFrame, &startTick ))
+				{
+					theResult = kError;
+					goto done;
+				}
+				DrawMouse();
+			}
+		}
+		goto play_from;
+	}
+#endif
+
+#ifndef MINI_PLAYER
+done:
+#endif
 	tick = TickCount()-tick;
 
 #ifdef DISPLAY_STATS

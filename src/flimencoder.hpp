@@ -39,6 +39,7 @@ class flimencoder
     double poster_ts_ = 0;
 
     std::string comment_;
+    double seek_interval_ = 0; //  Seconds between seek points, 0 for none
 
     std::string watermark_;
 
@@ -66,6 +67,7 @@ class flimencoder
     void set_pgm_target_pattern(const std::string &pattern);
     void set_poster_ts(double poster_ts);
     void set_subtitles(const std::vector<subtitle> &subtitles);
+    void set_seek_interval(double seconds);
 
     /// open_input opens the video from its start, each time it's called
     void make_flim(const std::string flim_pathname, const std::function<std::unique_ptr<input_reader>()> &open_input,
