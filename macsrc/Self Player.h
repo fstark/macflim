@@ -20,8 +20,9 @@ void SelfInstallPlayerUI( void );
 
 //	-------------------------------------------------------------------
 //	Makes specific FLIM into a self playable flim
+//	Returns FALSE if it could not
 //	-------------------------------------------------------------------
 
-Boolean SelfInstallPlayer( Str255 fName, short wdRefNum, short dirId );
+Boolean SelfInstallPlayer( Str255 fName, short vRefNum, long dirID );
 
 #endif

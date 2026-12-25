@@ -991,17 +991,19 @@ static struct LibraryEntryFlim *GetLEF( LibraryPtr lib, int index )
 Boolean LibraryAutostartSelectedFlims( LibraryPtr lib )
 {
 	int i;
-	Boolean result = FALSE;
+	Boolean result = TRUE;
+	Str255 fName;
+	short vRefNum;
+	long dirID;
 
 	SelfGetMiniPlayer();
 
 	for (i=0;i!=lib->count;i++)
 		if (LibraryGetSelection( lib, i ))
 		{
-			struct LibraryEntryFlim *lef = GetLEF( lib, i );
-			SelfInstallPlayer( (void *)lef->name, lef->vRefNum, lef->dirID );
-			LibraryUnloadEntry( lib, i );
-			result = TRUE;
+			LibraryGet( lib, i, fName, &vRefNum, &dirID );
+			if (!SelfInstallPlayer( fName, vRefNum, dirID ))
+				result = FALSE;
 		}
 
 	return result;

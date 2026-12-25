@@ -128,6 +128,9 @@ static unsigned short ChecksumFletcher16Asm( unsigned short fletcher, unsigned s
 
 static unsigned short ChecksumFletcher16x( unsigned short fletcher, unsigned short *buffer, long count )
 {
+	if (count==0)	//	The assembly would take it as 65536
+		return fletcher;
+
 	while (count>65536	)
 	{
 		fletcher = ChecksumFletcher16Asm( fletcher, buffer, 65536 );	//	Note: 65536 is passed as 0

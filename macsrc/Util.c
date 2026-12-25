@@ -423,7 +423,7 @@ OSErr UtilGetFileTypeCreator( Str255 fName, short vRefNum, long dirID, OSType *t
 	if (type)
 		*type = pb.fileParam.ioFlFndrInfo.fdType;
 		
-	if (*creator)
+	if (creator)
 		*creator = pb.fileParam.ioFlFndrInfo.fdCreator;
 
 	return noErr;

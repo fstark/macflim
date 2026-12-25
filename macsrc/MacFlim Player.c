@@ -190,7 +190,7 @@ int main()
 		/* User may be asked to increase the MultiFinder partition */
 		MaxApplZone();
 		saveScreen = TRUE;
-		reservedSpace = 30000L + GetScreenSaveSize();
+		reservedSpace = 30000L;		//	Plus the saved screen, see below
 	}
 
 	//	Must be done before preferences are openend
@@ -203,6 +203,8 @@ int main()
 	TEInit();
 	InitDialogs( NULL );
 	InitUtilities();
+	if (saveScreen)
+		reservedSpace += GetScreenSaveSize();	//	Only known after InitUtilities
 	BufferInit( PreferenceGetMaxBufferSize(), reservedSpace );
 	InitCursor();
 	CodecInit();
