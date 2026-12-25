@@ -3,6 +3,7 @@
 #include "../imgcompress.hpp"
 
 #include <algorithm>
+#include <cassert>
 
 namespace macflim
 {
@@ -27,21 +28,22 @@ void push_u16(std::vector<uint8_t> &buf, uint16_t v)
 }
 
 /// Serialize the common hello/hello_ack body (everything after magic).
-void push_hello_body(std::vector<uint8_t> &buf, uint16_t version, uint16_t width, uint16_t height, uint16_t byterate,
-                     uint8_t dither, uint8_t num_codecs, const std::array<uint8_t, MAX_CODECS> &codecs)
+template <typename T> void push_hello_body(std::vector<uint8_t> &buf, const T &p)
 {
-    push_u16(buf, version);
-    push_u16(buf, width);
-    push_u16(buf, height);
-    push_u16(buf, byterate);
-    buf.push_back(dither);
-    buf.push_back(num_codecs);
-    buf.insert(buf.end(), codecs.begin(), codecs.end());
+    push_u16(buf, p.version);
+    push_u16(buf, p.width);
+    push_u16(buf, p.height);
+    push_u16(buf, p.byterate);
+    buf.push_back(p.dither);
+    buf.push_back(p.num_codecs);
+    buf.insert(buf.end(), p.codecs.begin(), p.codecs.end());
+    push_u16(buf, p.delay);
+    push_u16(buf, p.session);
 }
 
 /// Parse the common hello/hello_ack body from wire data at offset 4 (after magic).
-/// Returns false if len < HELLO_SIZE.
-template <typename T> bool parse_hello_body(T &out, const uint8_t *data, [[maybe_unused]] size_t len)
+/// Returns false for another version of the protocol, or too many codecs.
+template <typename T> bool parse_hello_body(T &out, const uint8_t *data)
 {
     const uint8_t *p = data + 4; // skip magic
     out.version = read2(p);
@@ -51,7 +53,10 @@ template <typename T> bool parse_hello_body(T &out, const uint8_t *data, [[maybe
     out.dither = *p++;
     out.num_codecs = *p++;
     std::copy_n(p, MAX_CODECS, out.codecs.begin());
-    return true;
+    p += MAX_CODECS;
+    out.delay = read2(p);
+    out.session = read2(p);
+    return out.version == PROTOCOL_VERSION && out.num_codecs <= MAX_CODECS;
 }
 
 } // namespace
@@ -63,7 +68,7 @@ std::vector<uint8_t> serialize(const hello_packet &p)
     std::vector<uint8_t> buf;
     buf.reserve(HELLO_SIZE);
     push_u32(buf, MAGIC_HELLO);
-    push_hello_body(buf, p.version, p.width, p.height, p.byterate, p.dither, p.num_codecs, p.codecs);
+    push_hello_body(buf, p);
     return buf;
 }
 
@@ -72,18 +77,27 @@ std::vector<uint8_t> serialize(const hello_ack_packet &p)
     std::vector<uint8_t> buf;
     buf.reserve(HELLO_ACK_SIZE);
     push_u32(buf, MAGIC_HELLO_ACK);
-    push_hello_body(buf, p.version, p.width, p.height, p.byterate, p.dither, p.num_codecs, p.codecs);
+    push_hello_body(buf, p);
     return buf;
 }
 
-std::vector<uint8_t> serialize(const frame_header &hdr, std::span<const uint8_t> video_data)
+std::vector<uint8_t> serialize(const data_header &hdr, std::span<const uint8_t> samples, std::span<const uint8_t> video)
 {
+    assert(samples.empty() || samples.size() == TICK_SAMPLES);
     std::vector<uint8_t> buf;
-    buf.reserve(FRAME_HEADER_SIZE + video_data.size());
-    push_u32(buf, MAGIC_FRAME);
+    buf.reserve(DATA_HEADER_SIZE + SOUND_HEADER_SIZE + samples.size() + video.size());
+    push_u32(buf, MAGIC_DATA);
+    push_u16(buf, hdr.session);
+    push_u16(buf, static_cast<uint16_t>(samples.empty() ? 0 : SOUND_HEADER_SIZE + samples.size()));
     push_u32(buf, hdr.seq);
-    push_u16(buf, hdr.ticks);
-    buf.insert(buf.end(), video_data.begin(), video_data.end());
+    push_u32(buf, hdr.tick);
+    if (!samples.empty())
+    {
+        push_u16(buf, 0);       // ffMode
+        push_u32(buf, 0x10000); // rate: 1.0
+        buf.insert(buf.end(), samples.begin(), samples.end());
+    }
+    buf.insert(buf.end(), video.begin(), video.end());
     return buf;
 }
 
@@ -92,7 +106,10 @@ std::vector<uint8_t> serialize(const feedback_packet &p)
     std::vector<uint8_t> buf;
     buf.reserve(FEEDBACK_SIZE);
     push_u32(buf, MAGIC_FEEDBACK);
-    push_u32(buf, p.last_displayed_seq);
+    push_u16(buf, p.session);
+    push_u16(buf, p.room);
+    push_u32(buf, p.tick);
+    push_u32(buf, p.last_seq);
     buf.insert(buf.end(), p.history.begin(), p.history.end());
     return buf;
 }
@@ -117,7 +134,8 @@ std::optional<hello_packet> parse_hello(const uint8_t *data, size_t len)
         return std::nullopt;
 
     hello_packet pkt;
-    parse_hello_body(pkt, data, len);
+    if (!parse_hello_body(pkt, data))
+        return std::nullopt;
     return pkt;
 }
 
@@ -131,25 +149,35 @@ std::optional<hello_ack_packet> parse_hello_ack(const uint8_t *data, size_t len)
         return std::nullopt;
 
     hello_ack_packet pkt;
-    parse_hello_body(pkt, data, len);
+    if (!parse_hello_body(pkt, data))
+        return std::nullopt;
     return pkt;
 }
 
-std::optional<frame_view> parse_frame(const uint8_t *data, size_t len)
+std::optional<data_view> parse_data(const uint8_t *data, size_t len)
 {
-    if (len < FRAME_HEADER_SIZE)
+    if (len < DATA_HEADER_SIZE)
         return std::nullopt;
 
     const uint8_t *p = data;
-    if (read4(p) != MAGIC_FRAME)
+    if (read4(p) != MAGIC_DATA)
         return std::nullopt;
 
-    frame_view fv;
-    fv.header.seq = read4(p);
-    fv.header.ticks = read2(p);
-    fv.video_data = data + FRAME_HEADER_SIZE;
-    fv.video_len = len - FRAME_HEADER_SIZE;
-    return fv;
+    data_view view;
+    view.header.session = read2(p);
+    const size_t sound_size = read2(p);
+    view.header.seq = read4(p);
+    view.header.tick = read4(p);
+
+    std::span<const uint8_t> rest(data + DATA_HEADER_SIZE, len - DATA_HEADER_SIZE);
+    if (sound_size != 0)
+    {
+        if (sound_size != SOUND_HEADER_SIZE + TICK_SAMPLES || rest.size() < sound_size)
+            return std::nullopt;
+        view.samples = rest.subspan(SOUND_HEADER_SIZE, TICK_SAMPLES);
+    }
+    view.video = rest.subspan(sound_size);
+    return view;
 }
 
 std::optional<feedback_packet> parse_feedback(const uint8_t *data, size_t len)
@@ -162,7 +190,10 @@ std::optional<feedback_packet> parse_feedback(const uint8_t *data, size_t len)
         return std::nullopt;
 
     feedback_packet pkt;
-    pkt.last_displayed_seq = read4(p);
+    pkt.session = read2(p);
+    pkt.room = read2(p);
+    pkt.tick = read4(p);
+    pkt.last_seq = read4(p);
     std::copy_n(p, HISTORY_BYTES, pkt.history.begin());
     return pkt;
 }

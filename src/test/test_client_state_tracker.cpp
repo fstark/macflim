@@ -15,283 +15,134 @@ namespace macflim
 namespace
 {
 
-/// Helper: build a history byte vector where all frames are displayed (all bits = 1).
-std::vector<uint8_t> all_displayed(size_t num_bits = 128)
-{
-    return std::vector<uint8_t>(num_bits / 8, 0xFF);
-}
+constexpr size_t W = 64, H = 32;
 
-/// Helper: build a history byte vector with specific frames missed.
-/// missed_offsets are bit offsets from last_displayed_seq (0 = last_displayed_seq itself).
-std::vector<uint8_t> with_misses(const std::vector<uint32_t> &missed_offsets, size_t num_bits = 128)
+/// Sends different images, one per tick, and remembers what was in each packet
+struct sender
 {
-    auto history = all_displayed(num_bits);
-    for (auto offset : missed_offsets)
+    std::vector<codec_spec> codecs{make_codec("z32", W, H)};
+    client_state_tracker tracker{bitmap(W, H)};
+    std::vector<std::vector<uint8_t>> videos;
+
+    void send(int count)
     {
-        size_t byte_index = offset / 8;
-        uint8_t bit_mask = 1u << (offset % 8);
-        if (byte_index < history.size())
-            history[byte_index] &= ~bit_mask;
+        for (int i = 0; i < count; ++i)
+        {
+            bitmap target(W, H);
+            target.randomize(static_cast<int>(videos.size()) + 1);
+            bitmap screen = tracker.expected_screen();
+            videos.push_back(encode_frame(screen, target, codecs, 100).get_video_encoded_data());
+            tracker.record_sent(static_cast<uint32_t>(videos.size()), videos.back());
+        }
     }
-    return history;
-}
 
-/// Helper: encode a frame and return the delta bytes (with 4-byte codec header).
-std::vector<uint8_t> make_delta(bitmap &current, const bitmap &target, const std::vector<codec_spec> &codecs,
-                                size_t budget)
-{
-    auto result = encode_frame(current, target, codecs, budget);
-    return result.get_video_encoded_data();
-}
+    /// The screen of a client that played only these packets
+    bitmap screen(const std::vector<uint32_t> &played) const
+    {
+        bitmap b(W, H);
+        for (auto seq : played)
+            apply_delta(b, videos[seq - 1]);
+        return b;
+    }
+};
 
-/// Helper: create a bitmap with a specific fill byte.
-bitmap make_filled(size_t W, size_t H, uint8_t value)
+feedback_packet feedback(uint32_t tick, const std::vector<uint32_t> &received)
 {
-    bitmap bm(W, H);
-    bm.fill(value);
-    return bm;
-}
-
-/// Standard codecs for testing (512x342).
-std::vector<codec_spec> test_codecs()
-{
-    constexpr size_t W = 512;
-    constexpr size_t H = 342;
-    return {make_codec("z32", W, H), make_codec("invert", W, H), make_codec("null", W, H)};
+    feedback_packet fb;
+    fb.tick = tick;
+    fb.last_seq = received.empty() ? 0 : received.back();
+    for (auto seq : received)
+        fb.history[(fb.last_seq - seq) / 8] |= static_cast<uint8_t>(1u << ((fb.last_seq - seq) % 8));
+    return fb;
 }
 
 } // namespace
 
-TEST_CASE("client_state_tracker: fresh tracker returns initial screen")
+TEST_CASE("client_state_tracker: starts with the initial screen")
 {
-    bitmap blank(512, 342);
-    client_state_tracker tracker(blank);
-
-    CHECK(tracker.current_client_screen() == blank);
-    CHECK(tracker.simulated_seq() == 0);
+    client_state_tracker tracker(bitmap(W, H));
+    CHECK(tracker.expected_screen() == bitmap(W, H));
     CHECK(tracker.next_seq() == 1);
-    CHECK(tracker.in_flight_count() == 0);
+    CHECK(tracker.in_flight().empty());
 }
 
-TEST_CASE("client_state_tracker: record_sent makes frame visible in current_client_screen")
+TEST_CASE("client_state_tracker: expects that everything sent will be played")
 {
-    auto codecs = test_codecs();
-    bitmap current = make_filled(512, 342, 0x00);
-    bitmap target = make_filled(512, 342, 0xFF);
-
-    //  Encode a frame
-    bitmap encoder_fb = current;
-    auto delta = make_delta(encoder_fb, target, codecs, 2000);
-
-    //  Tracker starts from the same initial screen
-    client_state_tracker tracker(current);
-    tracker.record_sent(delta);
-
-    //  current_client_screen should reflect the delta optimistically
-    CHECK(tracker.current_client_screen() == encoder_fb);
-    CHECK(tracker.in_flight_count() == 1);
+    sender s;
+    s.send(3);
+    CHECK(s.tracker.expected_screen() == s.screen({1, 2, 3}));
+    CHECK(s.tracker.next_seq() == 4);
+    CHECK(s.tracker.in_flight().size() == 3);
 }
 
-TEST_CASE("client_state_tracker: all frames acked advances simulated state")
+TEST_CASE("client_state_tracker: packets received are played for sure, even before their tick")
 {
-    auto codecs = test_codecs();
-    bitmap current = make_filled(512, 342, 0x00);
-    bitmap target = make_filled(512, 342, 0xFF);
-
-    bitmap encoder_fb = current;
-    auto delta1 = make_delta(encoder_fb, target, codecs, 2000);
-    auto delta2 = make_delta(encoder_fb, target, codecs, 2000);
-
-    client_state_tracker tracker(current);
-    tracker.record_sent(delta1);
-    tracker.record_sent(delta2);
-
-    //  Feedback: both displayed
-    tracker.process_feedback(2, all_displayed());
-
-    CHECK(tracker.simulated_seq() == 2);
-    CHECK(tracker.in_flight_count() == 0);
-
-    //  After feedback, current_client_screen matches the fully-applied state
-    bitmap client_fb = current;
-    apply_delta(client_fb, delta1);
-    apply_delta(client_fb, delta2);
-    CHECK(tracker.current_client_screen() == client_fb);
+    sender s;
+    s.send(3);
+    auto outcomes = s.tracker.process_feedback(feedback(0, {1, 2, 3}));
+    CHECK(outcomes.size() == 3);
+    CHECK(outcomes[2].played);
+    CHECK(s.tracker.in_flight().empty());
+    CHECK(s.tracker.expected_screen() == s.screen({1, 2, 3}));
 }
 
-TEST_CASE("client_state_tracker: missed frame produces deterministic wrong state")
+TEST_CASE("client_state_tracker: a missing packet can still arrive until its tick starts")
 {
-    auto codecs = test_codecs();
-    bitmap initial = make_filled(512, 342, 0x00);
-    bitmap target1 = make_filled(512, 342, 0xAA);
-    bitmap target2 = make_filled(512, 342, 0x55);
-    bitmap target3 = make_filled(512, 342, 0xFF);
+    sender s;
+    s.send(5);
 
-    //  Encode three frames sequentially
-    bitmap encoder_fb = initial;
-    auto delta1 = make_delta(encoder_fb, target1, codecs, 2000);
-    auto delta2 = make_delta(encoder_fb, target2, codecs, 2000);
-    auto delta3 = make_delta(encoder_fb, target3, codecs, 2000);
+    //  3 is missing, and plays at tick 3
+    CHECK(s.tracker.process_feedback(feedback(2, {1, 2, 4, 5})).size() == 4);
+    CHECK(s.tracker.expected_screen() == s.screen({1, 2, 3, 4, 5}));
+    REQUIRE(s.tracker.in_flight().size() == 3);
+    CHECK_FALSE(s.tracker.in_flight()[0].received);
+    CHECK(s.tracker.in_flight()[1].received);
 
-    client_state_tracker tracker(initial);
-    tracker.record_sent(delta1);
-    tracker.record_sent(delta2);
-    tracker.record_sent(delta3);
+    SUBCASE("it arrives")
+    {
+        auto outcomes = s.tracker.process_feedback(feedback(2, {1, 2, 3, 4, 5}));
+        REQUIRE(outcomes.size() == 1);
+        CHECK(outcomes[0].played);
+        CHECK(s.tracker.expected_screen() == s.screen({1, 2, 3, 4, 5}));
+        CHECK(s.tracker.in_flight().empty());
+    }
+    SUBCASE("too late")
+    {
+        auto outcomes = s.tracker.process_feedback(feedback(3, {1, 2, 4, 5}));
+        REQUIRE(outcomes.size() == 1);
+        CHECK_FALSE(outcomes[0].played);
+        CHECK(s.tracker.expected_screen() == s.screen({1, 2, 4, 5}));
+        CHECK(s.tracker.in_flight().empty());
 
-    //  Feedback: frame 2 missed (offset 1 from last_displayed_seq=3)
-    auto history = with_misses({1}); // bit 1 = seq 2 = missed
-    tracker.process_feedback(3, history);
-
-    //  Simulate what the client actually did: apply F1, skip F2, apply F3
-    bitmap client_fb = initial;
-    apply_delta(client_fb, delta1);
-    // skip delta2
-    apply_delta(client_fb, delta3);
-
-    CHECK(tracker.current_client_screen() == client_fb);
-    CHECK(tracker.simulated_seq() == 3);
-    CHECK(tracker.in_flight_count() == 0);
+        //  What follows is encoded for the real screen
+        s.send(1);
+        CHECK(s.tracker.expected_screen() == s.screen({1, 2, 4, 5, 6}));
+    }
 }
 
-TEST_CASE("client_state_tracker: section 6 worked example — F5-F9 in flight, F7 missed")
+TEST_CASE("client_state_tracker: the last packets can be lost too")
 {
-    auto codecs = test_codecs();
-    constexpr size_t W = 512;
-    constexpr size_t H = 342;
-
-    //  Build an initial state (simulating "after frame 4")
-    bitmap after_f4 = make_filled(W, H, 0x33);
-
-    //  Create distinct targets for frames 5-9
-    bitmap targets[] = {
-        make_filled(W, H, 0x11), make_filled(W, H, 0x22), make_filled(W, H, 0x44),
-        make_filled(W, H, 0x88), make_filled(W, H, 0xCC),
-    };
-
-    //  Encode frames 5-9 sequentially (server side)
-    bitmap encoder_fb = after_f4;
-    std::vector<std::vector<uint8_t>> deltas;
-    for (size_t i = 0; i < 5; i++)
-        deltas.push_back(make_delta(encoder_fb, targets[i], codecs, 2000));
-
-    //  Set up tracker at "after frame 4" with seq=4
-    client_state_tracker tracker(after_f4);
-    //  Advance simulated_seq_ to 4 so next_seq() starts at 5
-    tracker.process_feedback(4, all_displayed());
-    for (size_t i = 0; i < 5; i++)
-        tracker.record_sent(deltas[i]);
-
-    CHECK(tracker.in_flight_count() == 5);
-
-    //  Feedback: last_displayed=9, F7 missed (offset = 9-7 = 2)
-    auto history = with_misses({2}); // bit 2 = seq 7 = missed
-    tracker.process_feedback(9, history);
-
-    //  Simulate the client: apply F5, F6, skip F7, apply F8, F9
-    bitmap client_fb = after_f4;
-    apply_delta(client_fb, deltas[0]); // F5
-    apply_delta(client_fb, deltas[1]); // F6
-    // skip F7 (deltas[2])
-    apply_delta(client_fb, deltas[3]); // F8 — wrong base, but deterministic
-    apply_delta(client_fb, deltas[4]); // F9
-
-    CHECK(tracker.current_client_screen() == client_fb);
-    CHECK(tracker.simulated_seq() == 9);
-    CHECK(tracker.in_flight_count() == 0);
+    sender s;
+    s.send(4);
+    auto outcomes = s.tracker.process_feedback(feedback(3, {1, 2}));
+    CHECK(outcomes.size() == 3);
+    CHECK(s.tracker.expected_screen() == s.screen({1, 2, 4}));
+    CHECK(s.tracker.in_flight().size() == 1);
 }
 
-TEST_CASE("client_state_tracker: stale feedback is ignored")
+TEST_CASE("client_state_tracker: old, repeated or impossible feedback does no harm")
 {
-    bitmap initial(512, 342);
-    client_state_tracker tracker(initial);
+    sender s;
+    s.send(5);
+    (void)s.tracker.process_feedback(feedback(3, {1, 2, 4}));
+    const auto expected = s.screen({1, 2, 4, 5});
+    CHECK(s.tracker.expected_screen() == expected);
 
-    //  Process feedback to advance to seq 5
-    tracker.process_feedback(5, all_displayed());
-    CHECK(tracker.simulated_seq() == 5);
-
-    //  Stale feedback (seq 3) should be ignored
-    tracker.process_feedback(3, all_displayed());
-    CHECK(tracker.simulated_seq() == 5);
-
-    //  Equal seq should also be ignored
-    tracker.process_feedback(5, all_displayed());
-    CHECK(tracker.simulated_seq() == 5);
-}
-
-TEST_CASE("client_state_tracker: partial feedback leaves remaining frames in flight")
-{
-    auto codecs = test_codecs();
-    bitmap initial = make_filled(512, 342, 0x00);
-    bitmap target = make_filled(512, 342, 0xFF);
-
-    //  Encode 5 frames
-    bitmap encoder_fb = initial;
-    std::vector<std::vector<uint8_t>> deltas;
-    for (uint32_t i = 1; i <= 5; i++)
-        deltas.push_back(make_delta(encoder_fb, target, codecs, 2000));
-
-    client_state_tracker tracker(initial);
-    for (uint32_t i = 1; i <= 5; i++)
-        tracker.record_sent(deltas[i - 1]);
-
-    //  Partial feedback: only through seq 3
-    tracker.process_feedback(3, all_displayed());
-    CHECK(tracker.simulated_seq() == 3);
-    CHECK(tracker.in_flight_count() == 2); // F4 and F5 remain
-
-    //  current_client_screen includes F4 and F5 optimistically
-    bitmap expected = initial;
-    for (const auto &d : deltas)
-        apply_delta(expected, d);
-    CHECK(tracker.current_client_screen() == expected);
-}
-
-TEST_CASE("client_state_tracker: progressive feedback in two steps")
-{
-    auto codecs = test_codecs();
-    bitmap initial = make_filled(512, 342, 0x00);
-    bitmap t1 = make_filled(512, 342, 0xAA);
-    bitmap t2 = make_filled(512, 342, 0x55);
-    bitmap t3 = make_filled(512, 342, 0xFF);
-
-    bitmap encoder_fb = initial;
-    auto d1 = make_delta(encoder_fb, t1, codecs, 2000);
-    auto d2 = make_delta(encoder_fb, t2, codecs, 2000);
-    auto d3 = make_delta(encoder_fb, t3, codecs, 2000);
-
-    client_state_tracker tracker(initial);
-    tracker.record_sent(d1);
-    tracker.record_sent(d2);
-    tracker.record_sent(d3);
-
-    //  First feedback: through seq 2, all displayed
-    tracker.process_feedback(2, all_displayed());
-    CHECK(tracker.simulated_seq() == 2);
-    CHECK(tracker.in_flight_count() == 1);
-
-    //  Second feedback: through seq 3, all displayed
-    tracker.process_feedback(3, all_displayed());
-    CHECK(tracker.simulated_seq() == 3);
-    CHECK(tracker.in_flight_count() == 0);
-
-    //  Final state matches full client replay
-    bitmap client_fb = initial;
-    apply_delta(client_fb, d1);
-    apply_delta(client_fb, d2);
-    apply_delta(client_fb, d3);
-    CHECK(tracker.current_client_screen() == client_fb);
-}
-
-TEST_CASE("client_state_tracker: empty in-flight with feedback beyond range")
-{
-    bitmap initial(512, 342);
-    client_state_tracker tracker(initial);
-
-    //  No frames recorded, but feedback says seq 10 — should just advance seq
-    tracker.process_feedback(10, all_displayed());
-    CHECK(tracker.simulated_seq() == 10);
-    CHECK(tracker.in_flight_count() == 0);
-    CHECK(tracker.current_client_screen() == initial);
+    CHECK(s.tracker.process_feedback(feedback(3, {1, 2, 4})).empty());
+    CHECK(s.tracker.process_feedback(feedback(1, {1})).empty());
+    CHECK(s.tracker.process_feedback(feedback(1000, {1000})).empty()); // We never sent it
+    CHECK(s.tracker.expected_screen() == expected);
+    CHECK(s.tracker.next_seq() == 6);
 }
 
 } // namespace macflim

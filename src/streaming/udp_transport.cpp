@@ -3,9 +3,11 @@
 #include "protocol.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <format>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 // --- Platform abstraction ---
@@ -111,6 +113,7 @@ struct udp_transport::impl
     socket_t sock = INVALID_SOCK;
     sockaddr_in client_addr = {};
     bool has_client = false;
+    std::vector<uint8_t> hello_ack; // To send again, until the client gets it
 
     static constexpr size_t MAX_PACKET = 65536;
 
@@ -152,7 +155,7 @@ struct udp_transport::impl
         has_client = true;
     }
 
-    void send_to_client(const std::vector<uint8_t> &data)
+    void send_to_client(std::span<const uint8_t> data)
     {
         if (!has_client)
             throw std::runtime_error("No client address set");
@@ -191,68 +194,60 @@ udp_transport::~udp_transport() = default;
 
 // --- transport interface ---
 
-void udp_transport::send_hello_ack(const hello_ack_packet &ack)
+void udp_transport::send(std::span<const uint8_t> packet)
 {
-    impl_->send_to_client(serialize(ack));
-}
-
-void udp_transport::send_frame(const frame_header &hdr, std::span<const uint8_t> video_data)
-{
-    impl_->send_to_client(serialize(hdr, video_data));
+    impl_->send_to_client(packet);
 }
 
 std::optional<feedback_packet> udp_transport::receive_feedback()
 {
     std::array<uint8_t, impl::MAX_PACKET> buf;
-    sockaddr_in from_addr;
-    auto n = impl_->recv_from(buf.data(), buf.size(), from_addr);
-    if (n <= 0)
-        return std::nullopt;
-
-    //  Try to parse as feedback
-    auto fb = parse_feedback(buf.data(), static_cast<size_t>(n));
-    if (fb)
-        return fb;
-
-    //  Ignore unrecognized packets (could be a stale HELLO, etc.)
+    sockaddr_in from;
+    while (auto n = impl_->recv_from(buf.data(), buf.size(), from))
+    {
+        const auto &client = impl_->client_addr;
+        if (from.sin_addr.s_addr != client.sin_addr.s_addr || from.sin_port != client.sin_port)
+            continue;
+        if (auto fb = parse_feedback(buf.data(), static_cast<size_t>(n)))
+        {
+            impl_->hello_ack.clear();
+            return fb;
+        }
+        //  A HELLO after some feedback is a client that restarted: this session isn't for it
+        if (!impl_->hello_ack.empty() && parse_hello(buf.data(), static_cast<size_t>(n)))
+            impl_->send_to_client(impl_->hello_ack);
+    }
     return std::nullopt;
 }
 
 // --- Server-side handshake ---
 
-hello_packet udp_transport::wait_for_hello()
+std::optional<hello_packet> udp_transport::wait_for_hello(const std::function<bool()> &keep_waiting)
 {
-    //  Temporarily set blocking mode for the handshake wait
-    //  (we'll go back to non-blocking after)
-#ifdef _WIN32
-    u_long mode = 0;
-    ioctlsocket(impl_->sock, FIONBIO, &mode);
-#else
-    int flags = fcntl(impl_->sock, F_GETFL, 0);
-    fcntl(impl_->sock, F_SETFL, flags & ~O_NONBLOCK);
-#endif
-
     std::array<uint8_t, impl::MAX_PACKET> buf;
-    sockaddr_in from_addr;
-    socklen_t addr_len = sizeof(from_addr);
+    sockaddr_in from;
+    while (keep_waiting())
+    {
+        auto n = impl_->recv_from(buf.data(), buf.size(), from);
+        if (n == 0)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        if (auto hello = parse_hello(buf.data(), static_cast<size_t>(n)))
+        {
+            impl_->client_addr = from;
+            impl_->has_client = true;
+            return hello;
+        }
+    }
+    return std::nullopt;
+}
 
-    ssize_t n = ::recvfrom(impl_->sock, reinterpret_cast<char *>(buf.data()), buf.size(), 0,
-                           reinterpret_cast<sockaddr *>(&from_addr), &addr_len);
-    if (n < 0)
-        throw std::runtime_error("recvfrom() failed waiting for HELLO");
-
-    //  Restore non-blocking
-    platform_set_nonblocking(impl_->sock);
-
-    auto hello = parse_hello(buf.data(), static_cast<size_t>(n));
-    if (!hello)
-        throw std::runtime_error("Expected HELLO packet, got something else");
-
-    //  Remember the client address
-    impl_->client_addr = from_addr;
-    impl_->has_client = true;
-
-    return *hello;
+void udp_transport::send_hello_ack(const hello_ack_packet &ack)
+{
+    impl_->hello_ack = serialize(ack);
+    impl_->send_to_client(impl_->hello_ack);
 }
 
 bool udp_transport::has_client() const

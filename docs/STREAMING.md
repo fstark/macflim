@@ -1,6 +1,6 @@
 # Streaming Architecture for MacFlim
 
-For what comes next (sound, delay, new packets), see [STREAMING-SOUND.md](STREAMING-SOUND.md).
+**The packets, the delay and the tracking of lost packets changed: see [STREAMING-SOUND.md](STREAMING-SOUND.md).** Sections 4 to 7 below describe how it was before.
 
 ## 1. Overview
 

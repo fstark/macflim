@@ -43,7 +43,7 @@ static void close_sock(socket_t s)
 namespace
 {
 
-/// Minimal "client" — a raw UDP socket that sends HELLO and receives FRAME/HELLO_ACK.
+/// Minimal "client" — a raw UDP socket that sends HELLO and receives DATA/HELLO_ACK.
 struct test_client
 {
     socket_t sock;
@@ -103,12 +103,12 @@ TEST_CASE("udp_transport — construct with client address")
     CHECK(tp.has_client());
 }
 
-TEST_CASE("udp_transport — send frame to client")
+TEST_CASE("udp_transport — send a packet to client")
 {
     uint16_t port = test_port(2);
     udp_transport tp(port, "127.0.0.1", port + 100);
 
-    //  Create a client socket bound to port+100 to receive the frame
+    //  Create a client socket bound to port+100 to receive the packet
     socket_t client_sock = ::socket(AF_INET, SOCK_DGRAM, 0);
     sockaddr_in client_addr = {};
     client_addr.sin_family = AF_INET;
@@ -122,51 +122,56 @@ TEST_CASE("udp_transport — send frame to client")
     tv.tv_usec = 0;
     setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&tv), sizeof(tv));
 
-    //  Send a frame
-    frame_header hdr;
-    hdr.seq = 42;
-    hdr.ticks = 1;
     std::vector<uint8_t> video = {0x00, 0x00, 0x00, 0x01, 0xAA, 0xBB};
-    tp.send_frame(hdr, video);
+    tp.send(serialize({.session = 1, .seq = 42, .tick = 7}, {}, video));
 
     //  Receive and parse
     std::array<uint8_t, 2048> buf;
     auto n = ::recv(client_sock, reinterpret_cast<char *>(buf.data()), buf.size(), 0);
     REQUIRE(n > 0);
 
-    auto parsed = parse_frame(buf.data(), static_cast<size_t>(n));
+    auto parsed = parse_data(buf.data(), static_cast<size_t>(n));
     REQUIRE(parsed.has_value());
     CHECK(parsed->header.seq == 42);
-    CHECK(parsed->header.ticks == 1);
-    CHECK(parsed->video_len == 6);
+    CHECK(parsed->header.tick == 7);
+    CHECK(parsed->video.size() == 6);
 
     close_sock(client_sock);
+}
+
+/// Says hello, and waits until the server knows us
+static void meet(udp_transport &tp, test_client &client)
+{
+    client.send_bytes(serialize(hello_packet{}));
+    REQUIRE(tp.wait_for_hello([] { return true; }).has_value());
 }
 
 TEST_CASE("udp_transport — receive feedback from client")
 {
     uint16_t port = test_port(3);
-    udp_transport tp(port, "127.0.0.1", port + 100);
+    udp_transport tp(port);
+    test_client client(port);
+    meet(tp, client);
 
-    //  Verify no feedback initially
     CHECK_FALSE(tp.receive_feedback().has_value());
 
-    //  Send a feedback packet from a "client" to the server port
-    test_client client(port);
-
     feedback_packet fb;
-    fb.last_displayed_seq = 99;
+    fb.last_seq = 99;
     fb.history.fill(0xFF);
     client.send_bytes(serialize(fb));
 
-    //  Small delay for the packet to arrive
+    //  Somebody else
+    test_client stranger(port);
+    fb.last_seq = 1000;
+    stranger.send_bytes(serialize(fb));
+
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-    //  Receive it
     auto received = tp.receive_feedback();
     REQUIRE(received.has_value());
-    CHECK(received->last_displayed_seq == 99);
+    CHECK(received->last_seq == 99);
     CHECK(received->history[0] == 0xFF);
+    CHECK_FALSE(tp.receive_feedback().has_value());
 }
 
 TEST_CASE("udp_transport — send hello_ack")
@@ -224,6 +229,7 @@ TEST_CASE("udp_transport — wait_for_hello")
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             test_client client(port);
+            client.send_bytes({'h', 'i'}); // Not a HELLO: ignored
             hello_packet hello;
             hello.width = 512;
             hello.height = 342;
@@ -236,7 +242,9 @@ TEST_CASE("udp_transport — wait_for_hello")
     udp_transport tp(port);
     CHECK_FALSE(tp.has_client());
 
-    auto hello = tp.wait_for_hello();
+    auto answer = tp.wait_for_hello([] { return true; });
+    REQUIRE(answer.has_value());
+    const auto &hello = *answer;
     CHECK(tp.has_client());
     CHECK(hello.width == 512);
     CHECK(hello.height == 342);
@@ -247,20 +255,41 @@ TEST_CASE("udp_transport — wait_for_hello")
     sender.join();
 }
 
-TEST_CASE("udp_transport — ignores non-feedback packets")
+TEST_CASE("udp_transport — stops waiting when asked")
+{
+    udp_transport tp(test_port(7));
+    int asked = 0;
+    CHECK_FALSE(tp.wait_for_hello([&] { return ++asked < 5; }).has_value());
+    CHECK_FALSE(tp.has_client());
+}
+
+TEST_CASE("udp_transport — answers again to a repeated HELLO, and reads the feedback behind it")
 {
     uint16_t port = test_port(6);
-    udp_transport tp(port, "127.0.0.1", port + 100);
-
-    //  Send a HELLO packet (wrong type) to the server's feedback port
+    udp_transport tp(port);
     test_client client(port);
-    hello_packet hello;
-    hello.width = 512;
-    hello.height = 342;
-    client.send_bytes(serialize(hello));
+    meet(tp, client);
 
+    hello_ack_packet ack;
+    ack.session = 1234;
+    tp.send_hello_ack(ack);
+    CHECK(client.recv_bytes() == serialize(ack));
+
+    client.send_bytes(serialize(hello_packet{}));
+    client.send_bytes({1, 2, 3});
+    feedback_packet fb;
+    fb.last_seq = 5;
+    client.send_bytes(serialize(fb));
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-    //  Should be silently ignored
+    auto received = tp.receive_feedback();
+    REQUIRE(received.has_value());
+    CHECK(received->last_seq == 5);
+    CHECK(client.recv_bytes() == serialize(ack));
+
+    //  It got our answer: another HELLO is from a client that restarted
+    client.send_bytes(serialize(hello_packet{}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK_FALSE(tp.receive_feedback().has_value());
+    CHECK(client.recv_bytes(100).empty());
 }

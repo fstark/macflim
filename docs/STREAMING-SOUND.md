@@ -1,8 +1,8 @@
 # Streaming: sound and delay
 
-The plan for the next steps. It changes the packets of [STREAMING.md](STREAMING.md).
+How streaming works, and the plan for the next steps. The first step is done: see "Steps".
 
-Today, the Mac draws each frame as soon as it arrives. There is no sound. This works, but it leaves no room for anything to go wrong: a late packet is a late picture, and a late sound would be a click.
+At first, the Mac drew each frame as soon as it arrived. This worked, but it left no room for anything to go wrong: a late packet was a late picture, and a late sound would have been a click.
 
 ## The idea
 
@@ -34,7 +34,7 @@ This counts one packet per tick, and 3 ticks to notice a loss and get the packet
 
 Even if the network loses one packet in 10, five more chances leave one packet in a million missing. The real danger is a pause of the whole network, or of the Mac: the reserve has to be longer than the pause.
 
-**Decided: 30 ticks to start with, as a setting.** It is probably too short for the internet, where pauses can last longer than that. A longer delay only costs memory, as the Mac copies the packets (see below). The Mac tells the server how much room it has.
+**Decided: 30 ticks to start with, as a setting.** It is probably too short for the internet, where pauses can last longer than that. A longer delay only costs memory, as the Mac copies the packets (see below). The Mac tells the server how much room it has: TeleFlim keeps up to 64 packets.
 
 ### "Wrong for longer"
 
@@ -74,6 +74,8 @@ One kind of packet carries everything. It never has more than 1472 bytes, so Eth
 
 With these 6 bytes in place, the sound driver can play straight from the packet, as MacFlim does from a block of the flim. The Plus doesn't need them, as it copies the sound to its hardware itself.
 
+Each tick has at least one packet, even if the picture doesn't change, so the Mac knows how far the server is. A packet with neither sound nor picture is the end of the flim.
+
 A tick can have several packets. Each one can be drawn alone, so losing one only loses a part of the picture. **This is also how `se30` flims will work**: an image too big for one packet is sent as several.
 
 With sound, a packet has 1080 bytes left for the picture, against 1460 today. When an image needs more, a second packet can leave a little earlier, during a quiet moment. That is another use of the reserve.
@@ -84,7 +86,7 @@ With sound, a packet has 1080 bytes left for the picture, against 1460 today. Wh
 |---|---|
 | 4 | `FLMR` |
 | 2 | session |
-| 2 | room for how many more packets |
+| 2 | room for how many more packets, after the last one received |
 | 4 | tick being played |
 | 4 | last packet received |
 | 32 | which of the last 256 packets were received |
@@ -127,10 +129,10 @@ It also answers the question of giving time to the system. While playing, nobody
 
 | | | What you'd see |
 |---|---|---|
-| 1 | New packets, the reserve, drawing at each tick | The same flim, steadier |
+| 1 | **Done.** New packets, the reserve, drawing at each tick | The same flim, steadier |
 | 2 | Sound, on the Plus then the Mac II | A music video |
-| 3 | Sending again, tested on a simulated bad network | Hold a key to lose packets: nothing happens |
-| 4 | Several packets per tick | `se30` flims |
+| 3 | Sending again: works, but only once or twice in half a second. Ask at once when a packet is missing. Lower the byte rate less: with 5% of losses, all repaired, it fell from 1456 to 280 in a minute | Hold a key to lose packets: nothing happens |
+| 4 | Several packets per tick: works for images that last several ticks. Allow more than one packet per tick on average | Better `se30` flims |
 | 5 | Urgent repairs, a delay that adapts | A long delay, without its bad side |
 
 ## To check early

@@ -6,34 +6,45 @@
 /// all multi-byte fields at even offsets (68K faults on unaligned word/long),
 /// fixed-size packets where possible, and minimal branching in the hot path.
 ///
+/// Every packet from the server fits in one Ethernet packet: the network never splits it.
+/// See docs/STREAMING-SOUND.md for the reasons behind this format.
+///
 /// Wire layout (offsets in bytes):
 ///
-///   HELLO (client → server) — 22 bytes, fixed:
+///   HELLO (client → server) — 26 bytes, fixed:
 ///     0: magic    "FLMS"  (uint32)
 ///     4: version          (uint16)
 ///     6: width            (uint16)
 ///     8: height           (uint16)
-///    10: byterate         (uint16)
+///    10: byterate         (uint16, video bytes per tick)
 ///    12: dither           (uint8)
 ///    13: num_codecs       (uint8, max 8)
 ///    14: codecs[8]        (uint8 × 8, zero-padded)
+///    22: delay            (uint16, ticks that the client keeps in reserve)
+///    24: session          (uint16, 0)
 ///
-///   HELLO_ACK (server → client) — same layout, magic "FLMA"
+///   HELLO_ACK (server → client) — same layout, magic "FLMA", with the number of the session
 ///
-///   FRAME (server → client) — 10-byte header + variable video:
-///     0: magic    "FLMF"  (uint32)
-///     4: seq              (uint32)
-///     8: ticks            (uint16)
-///    10: video data       (N bytes — codec header + delta, straight to decoder)
+///   DATA (server → client) — 16-byte header + sound + video, 1472 bytes at most:
+///     0: magic    "FLMD"  (uint32)
+///     4: session          (uint16)
+///     6: sound_size       (uint16, 376 or 0)
+///     8: seq              (uint32, from 1)
+///    12: tick             (uint32, from 1: when to play it)
+///    16: sound            (6 bytes of header for the sound driver + 370 samples, or nothing)
+///     …: video            (codec header + data, straight to the decoder)
+///     With neither sound nor video, it is the end of the flim.
 ///
-///   FEEDBACK (client → server) — 24 bytes, fixed:
+///   FEEDBACK (client → server) — 48 bytes, fixed:
 ///     0: magic    "FLMR"  (uint32)
-///     4: last_displayed   (uint32)
-///     8: history[16]      (128 bits, bit 0 of byte 0 = last_displayed)
+///     4: session          (uint16)
+///     6: room             (uint16, how many packets after last_seq the client can hold)
+///     8: tick             (uint32, being played. 0 before the start)
+///    12: last_seq         (uint32, highest packet received)
+///    16: history[32]      (256 bits, bit 0 of byte 0 = last_seq, bit 1 = last_seq - 1...)
 ///
-/// On the 68K side, the hot path is:
-///   Receive:  CMP.L #'FLMF',(A0) / MOVE.L 4(A0),D0 / MOVE.W 8(A0),D1 / LEA 10(A0),A1
-///   Send:     MOVE.L #'FLMR',(A0) / MOVE.L D0,4(A0) / copy 16 bytes at 8(A0)
+/// A packet that arrives after its tick started is ignored, and never reported as received.
+/// So the server knows what is on the screen of the client.
 
 #include <array>
 #include <cstddef>
@@ -49,21 +60,28 @@ namespace macflim
 
 constexpr uint32_t MAGIC_HELLO = 0x464C4D53;     // "FLMS"
 constexpr uint32_t MAGIC_HELLO_ACK = 0x464C4D41; // "FLMA"
-constexpr uint32_t MAGIC_FRAME = 0x464C4D46;     // "FLMF"
+constexpr uint32_t MAGIC_DATA = 0x464C4D44;      // "FLMD"
 constexpr uint32_t MAGIC_FEEDBACK = 0x464C4D52;  // "FLMR"
 
-constexpr uint16_t PROTOCOL_VERSION = 1;
+constexpr uint16_t PROTOCOL_VERSION = 2;
 
 constexpr size_t MAX_CODECS = 8;
-constexpr size_t HISTORY_BYTES = 16; // 128 bits of frame history
+constexpr size_t HISTORY_BYTES = 32; // 256 bits of packet history
 constexpr size_t HISTORY_BITS = HISTORY_BYTES * 8;
 
 // --- Fixed packet sizes ---
 
-constexpr size_t HELLO_SIZE = 22;
-constexpr size_t HELLO_ACK_SIZE = 22;
-constexpr size_t FRAME_HEADER_SIZE = 10;
-constexpr size_t FEEDBACK_SIZE = 24;
+constexpr size_t HELLO_SIZE = 26;
+constexpr size_t HELLO_ACK_SIZE = 26;
+constexpr size_t DATA_HEADER_SIZE = 16;
+constexpr size_t FEEDBACK_SIZE = 48;
+
+/// Largest UDP payload that Ethernet carries in one packet
+constexpr size_t MAX_PACKET_SIZE = 1472;
+
+constexpr size_t TICK_SAMPLES = 370;    // Sound for one tick
+constexpr size_t SOUND_HEADER_SIZE = 6; // What the sound driver of the Mac wants before the samples
+constexpr size_t MAX_VIDEO_SIZE = MAX_PACKET_SIZE - DATA_HEADER_SIZE;
 
 // --- Packet structs (native types, serialized to big-endian on wire) ---
 
@@ -77,6 +95,8 @@ struct hello_packet
     uint8_t dither = 0;
     uint8_t num_codecs = 0;
     std::array<uint8_t, MAX_CODECS> codecs = {};
+    uint16_t delay = 0;
+    uint16_t session = 0;
 };
 
 /// Session setup response (server → client). Same layout as hello, different magic.
@@ -89,47 +109,64 @@ struct hello_ack_packet
     uint8_t dither = 0;
     uint8_t num_codecs = 0;
     std::array<uint8_t, MAX_CODECS> codecs = {};
+    uint16_t delay = 0;
+    uint16_t session = 0;
 };
 
-/// Frame header (server → client). Video data follows immediately.
-struct frame_header
+/// Header of a data packet (server → client). Sound and video follow.
+struct data_header
 {
+    uint16_t session = 0;
     uint32_t seq = 0;
-    uint16_t ticks = 1;
+    uint32_t tick = 0;
 };
 
-/// Most video bytes in a frame. It has to fit in one datagram, and macOS doesn't send more than 9216 bytes
-constexpr size_t MAX_FRAME_VIDEO = 9000;
-
-/// Client feedback (client → server). Fixed 24 bytes.
+/// Client feedback (client → server).
 struct feedback_packet
 {
-    uint32_t last_displayed_seq = 0;
+    uint16_t session = 0;
+    uint16_t room = 0;
+    uint32_t tick = 0;
+    uint32_t last_seq = 0;
     std::array<uint8_t, HISTORY_BYTES> history = {};
+
+    /// True if this feedback says that the packet was received
+    [[nodiscard]] bool received(uint32_t seq) const
+    {
+        const uint32_t age = last_seq - seq;
+        return seq <= last_seq && age < HISTORY_BITS && ((history[age / 8] >> (age % 8)) & 1);
+    }
 };
 
 // --- Serialization (native structs → big-endian wire bytes) ---
 
 [[nodiscard]] std::vector<uint8_t> serialize(const hello_packet &p);
 [[nodiscard]] std::vector<uint8_t> serialize(const hello_ack_packet &p);
-[[nodiscard]] std::vector<uint8_t> serialize(const frame_header &hdr, std::span<const uint8_t> video_data);
+/// samples: TICK_SAMPLES of them, or none
+[[nodiscard]] std::vector<uint8_t> serialize(const data_header &hdr, std::span<const uint8_t> samples,
+                                             std::span<const uint8_t> video);
 [[nodiscard]] std::vector<uint8_t> serialize(const feedback_packet &p);
 
 // --- Deserialization (big-endian wire bytes → native structs) ---
-// All return nullopt on truncated data or wrong magic.
+// All return nullopt on truncated data, wrong magic, or values that make no sense.
 
 [[nodiscard]] std::optional<hello_packet> parse_hello(const uint8_t *data, size_t len);
 [[nodiscard]] std::optional<hello_ack_packet> parse_hello_ack(const uint8_t *data, size_t len);
 
-/// Parsed frame: header fields + a view into the original buffer for video data (zero-copy).
-struct frame_view
+/// Parsed data packet: header fields + views into the original buffer (zero-copy).
+struct data_view
 {
-    frame_header header;
-    const uint8_t *video_data = nullptr;
-    size_t video_len = 0;
+    data_header header;
+    std::span<const uint8_t> samples; // Without their header. Empty if there is no sound
+    std::span<const uint8_t> video;
+
+    [[nodiscard]] bool is_end() const
+    {
+        return samples.empty() && video.empty();
+    }
 };
 
-[[nodiscard]] std::optional<frame_view> parse_frame(const uint8_t *data, size_t len);
+[[nodiscard]] std::optional<data_view> parse_data(const uint8_t *data, size_t len);
 [[nodiscard]] std::optional<feedback_packet> parse_feedback(const uint8_t *data, size_t len);
 
 /// Identify a packet's type from its magic bytes without fully parsing it.

@@ -2,298 +2,314 @@
 
 #include "../bitmap.hpp"
 #include "../codec_spec.hpp"
+#include "../streaming/client_reserve.hpp"
 #include "../streaming/frame_source.hpp"
 #include "../streaming/protocol.hpp"
 #include "../streaming/streaming_session.hpp"
 #include "../streaming/transport.hpp"
 
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
-#include <utility>
 #include <vector>
 
-using namespace macflim;
-
-// ---------------------------------------------------------------------------
-// Loopback transport — captures sent frames, allows injecting feedback
-// ---------------------------------------------------------------------------
+namespace macflim
+{
 
 namespace
 {
 
+constexpr size_t W = 512, H = 342;
+
 class loopback_transport : public transport
 {
   public:
-    void send_hello_ack(const hello_ack_packet & /*ack*/) override
+    void send(std::span<const uint8_t> packet) override
     {
-        // Not used in these tests
-    }
-
-    void send_frame(const frame_header &hdr, std::span<const uint8_t> video_data) override
-    {
-        sent_frames.push_back({hdr, std::vector<uint8_t>(video_data.begin(), video_data.end())});
+        sent.emplace_back(packet.begin(), packet.end());
     }
 
     std::optional<feedback_packet> receive_feedback() override
     {
-        if (pending_feedback.empty())
+        if (feedbacks.empty())
             return std::nullopt;
-        auto fb = pending_feedback.front();
-        pending_feedback.pop_front();
+        auto fb = feedbacks.front();
+        feedbacks.pop_front();
         return fb;
     }
 
-    struct sent_frame
-    {
-        frame_header header;
-        std::vector<uint8_t> video;
-    };
-
-    std::vector<sent_frame> sent_frames;
-    std::deque<feedback_packet> pending_feedback;
+    std::vector<std::vector<uint8_t>> sent;
+    std::deque<feedback_packet> feedbacks;
 };
 
-// Build a frame source from a vector of bitmaps
-frame_source make_test_source(std::vector<bitmap> targets)
+/// A session with `count` different images of `ticks` ticks each, and direct access to what it sends
+struct test_session
 {
-    auto shared = std::make_shared<std::vector<bitmap>>(std::move(targets));
-    auto index = std::make_shared<size_t>(0);
-    return [shared, index]() -> std::optional<timed_image>
+    loopback_transport *link;
+    std::unique_ptr<streaming_session> session;
+
+    test_session(size_t count, size_t ticks, session_config config = {.max_byterate = 6000, .delay = 30, .session = 9})
     {
-        if (*index >= shared->size())
-            return std::nullopt;
-        return timed_image{(*shared)[(*index)++], 1};
-    };
-}
+        auto tp = std::make_unique<loopback_transport>();
+        link = tp.get();
+        frame_source source = [=, next = size_t{0}]() mutable -> std::optional<timed_image>
+        {
+            if (next == count)
+                return std::nullopt;
+            bitmap image(W, H);
+            image.randomize(static_cast<int>(++next));
+            return timed_image{image, ticks};
+        };
+        session = std::make_unique<streaming_session>(source, std::vector<codec_spec>{make_codec("z32", W, H)}, config,
+                                                      std::move(tp), W, H);
+    }
 
-// Build a simple set of codecs for testing (z32 only, 512x342)
-std::vector<codec_spec> test_codecs(size_t W = 512, size_t H = 342)
-{
-    return {{0x02, 1.0, make_z32_codec(W, H)}};
-}
+    data_view sent(size_t i) const
+    {
+        auto view = parse_data(link->sent[i].data(), link->sent[i].size());
+        REQUIRE(view.has_value());
+        return *view;
+    }
+    uint32_t last_tick() const
+    {
+        return sent(link->sent.size() - 1).header.tick;
+    }
 
-// Create a bitmap with a known pattern
-bitmap make_pattern(size_t W, size_t H, uint8_t fill)
-{
-    bitmap bm(W, H);
-    bm.fill(fill);
-    return bm;
-}
-
-// Build a feedback packet where all frames up to last_seq are marked as displayed
-feedback_packet make_all_displayed(uint32_t last_seq)
-{
-    feedback_packet fb;
-    fb.last_displayed_seq = last_seq;
-    fb.history.fill(0xFF); // all bits set = all displayed
-    return fb;
-}
+    void say(uint32_t tick, uint32_t last_seq, std::vector<uint32_t> missing = {}, uint16_t room = 200)
+    {
+        feedback_packet fb;
+        fb.session = 9;
+        fb.room = room;
+        fb.tick = tick;
+        fb.last_seq = last_seq;
+        for (uint32_t age = 0; age < HISTORY_BITS && age < last_seq; ++age)
+            if (std::ranges::find(missing, last_seq - age) == missing.end())
+                fb.history[age / 8] |= static_cast<uint8_t>(1u << (age % 8));
+        link->feedbacks.push_back(fb);
+    }
+};
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
-TEST_CASE("streaming_session — single frame encode and send")
+TEST_CASE("streaming_session — sends little until the client says how much memory it has")
 {
-    constexpr size_t W = 512, H = 342;
-    auto targets = std::vector<bitmap>{make_pattern(W, H, 0x00)};
+    test_session t(1000, 1);
+    for (int i = 0; i < 100; ++i)
+        (void)t.session->step(i);
+    CHECK(t.link->sent.size() == 8);
+}
+
+TEST_CASE("streaming_session — fills the reserve, then waits for the client")
+{
+    test_session t(1000, 1);
+    t.say(0, 0);
+    double now = 0;
+    for (; now < 200; ++now)
+        CHECK(t.session->step(now) == streaming_session::state::streaming);
+    CHECK(t.last_tick() == 30);
+
+    for (size_t i = 0; i < t.link->sent.size(); ++i)
+    {
+        CHECK(t.sent(i).header.seq == i + 1);
+        CHECK(t.sent(i).header.session == 9);
+        CHECK(t.link->sent[i].size() <= MAX_PACKET_SIZE);
+    }
+
+    //  It plays tick 10, and has everything
+    t.say(10, t.session->stats().packets_sent);
+    (void)t.session->step(now);
+    CHECK(t.last_tick() < 40); // Not all at once
+    for (; now < 210; ++now)
+        (void)t.session->step(now);
+    CHECK(t.last_tick() >= 40);
+    CHECK(t.last_tick() <= 50); // It went on playing since
+}
+
+TEST_CASE("streaming_session — a packet is never too big, even when the codec exceeds its budget")
+{
+    //  z32 updates the black strips first, then the half black ones between them. Each of those also fills
+    //  the holes on both sides, and when the budget is reached z32 removes the strip but not what it filled
     auto tp = std::make_unique<loopback_transport>();
-    auto *tp_ptr = tp.get();
+    auto *link = tp.get();
+    std::vector<uint32_t> strips(W / 32 * H, 0xFFFFFFFF);
+    for (size_t column = 0; column < 2; ++column)
+        for (size_t y = 0; y < H; y += 2)
+            strips[column * H + y] = y % 4 == 0 ? 0 : 0xFFFF0000;
+    strips[2 * H] = strips[2 * H + 1] = 0;
+    frame_source source = [&]() -> std::optional<timed_image> { return timed_image{bitmap(strips, W, H), 1}; };
+    streaming_session session(source, {make_codec("z32", W, H)}, {.max_byterate = 6000, .delay = 30, .session = 9},
+                              std::move(tp), W, H);
+    feedback_packet fb;
+    fb.session = 9;
+    fb.room = 200;
+    link->feedbacks.push_back(fb);
+    for (int now = 0; now < 40; ++now)
+        (void)session.step(now);
+    CHECK(link->sent.size() >= 31);
+    for (const auto &packet : link->sent)
+        CHECK(packet.size() <= MAX_PACKET_SIZE);
+    //  And it was a full packet
+    CHECK(link->sent[0].size() > MAX_PACKET_SIZE - 16);
+}
 
-    streaming_session session(make_test_source(std::move(targets)), test_codecs(W, H), 6000, std::move(tp), W, H);
+TEST_CASE("streaming_session — doesn't flood the client")
+{
+    test_session t(1000, 1, {.max_byterate = 1456, .delay = 60, .session = 9});
+    (void)t.session->step(0);
+    t.say(0, 0);
+    size_t before = t.session->stats().bytes_sent;
+    for (int i = 1; i < 20; ++i)
+    {
+        (void)t.session->step(i);
+        const auto bytes = t.session->stats().bytes_sent;
+        CHECK(bytes - before <= 3 * MAX_PACKET_SIZE);
+        before = bytes;
+    }
+}
 
-    CHECK(session.step() == 1);
-    CHECK(session.step() == 0);
-    CHECK(tp_ptr->sent_frames.size() == 1);
-    CHECK(tp_ptr->sent_frames[0].header.seq == 1);
-    CHECK(tp_ptr->sent_frames[0].header.ticks == 1);
-    CHECK(!tp_ptr->sent_frames[0].video.empty());
+TEST_CASE("streaming_session — never sends more than the client has room for")
+{
+    test_session t(1000, 1);
+    t.say(0, 0, {}, 12);
+    for (int i = 0; i < 100; ++i)
+        (void)t.session->step(i);
+    CHECK(t.link->sent.size() == 12);
 }
 
 TEST_CASE("streaming_session — images last as long as the source says, with bytes for all that time")
 {
-    constexpr size_t W = 512, H = 342;
-    bitmap noise(W, H);
-    noise.randomize(1);
+    test_session t(3, 10, {.max_byterate = 400, .delay = 100, .session = 9});
+    t.say(0, 0);
+    for (int i = 0; i < 100; ++i)
+        (void)t.session->step(i);
 
-    //  Sends one image, and returns the frame
-    auto send = [&](size_t ticks, size_t byterate)
+    //  The end
+    const auto last = t.sent(t.link->sent.size() - 1);
+    CHECK(last.header.tick == 31);
+    CHECK(last.is_end());
+
+    //  Bytes for each image, and where they are. Every tick has a packet
+    size_t bytes[3] = {}, first[3] = {};
+    std::vector<int> packets(32);
+    for (size_t i = 0; i + 1 < t.link->sent.size(); ++i)
     {
-        auto tp = std::make_unique<loopback_transport>();
-        auto *tp_ptr = tp.get();
-        bool done = false;
-        frame_source source = [&]() -> std::optional<timed_image>
-        {
-            if (std::exchange(done, true))
-                return std::nullopt;
-            return timed_image{noise, ticks};
-        };
-        streaming_session session(source, test_codecs(W, H), byterate, std::move(tp), W, H);
-        CHECK(session.step() == ticks);
-        CHECK(session.stats().ticks_sent == ticks);
-        CHECK(session.step() == 0);
-        CHECK(session.stats().ticks_sent == ticks);
-        REQUIRE(tp_ptr->sent_frames.size() == 1);
-        CHECK(tp_ptr->sent_frames[0].header.ticks == ticks);
-        return tp_ptr->sent_frames[0].video.size();
-    };
-
-    const auto one = send(1, 2000);
-    const auto three = send(3, 2000);
-    CHECK(one > 1000);
-    CHECK(one <= 2000);
-    CHECK(three > 2 * one);
-    CHECK(three <= 6000);
-
-    //  Never more than a datagram can hold
-    CHECK(send(60, 6000) <= MAX_FRAME_VIDEO);
-}
-
-TEST_CASE("streaming_session — multiple frames")
-{
-    constexpr size_t W = 512, H = 342;
-    std::vector<bitmap> targets;
-    for (int i = 0; i < 10; ++i)
-        targets.push_back(make_pattern(W, H, i % 2 == 0 ? 0x00 : 0xFF));
-
-    auto tp = std::make_unique<loopback_transport>();
-    auto *tp_ptr = tp.get();
-
-    streaming_session session(make_test_source(std::move(targets)), test_codecs(W, H), 6000, std::move(tp), W, H);
-
-    for (int i = 0; i < 10; ++i)
-        CHECK(session.step() == 1);
-
-    CHECK(session.step() == 0);
-    CHECK(tp_ptr->sent_frames.size() == 10);
-
-    // Sequences are monotonically increasing
-    for (size_t i = 0; i < 10; ++i)
-        CHECK(tp_ptr->sent_frames[i].header.seq == i + 1);
-}
-
-TEST_CASE("streaming_session — feedback updates tracker")
-{
-    constexpr size_t W = 512, H = 342;
-    std::vector<bitmap> targets;
-    for (int i = 0; i < 5; ++i)
-        targets.push_back(make_pattern(W, H, 0xAA));
-
-    auto tp = std::make_unique<loopback_transport>();
-    auto *tp_ptr = tp.get();
-
-    streaming_session session(make_test_source(std::move(targets)), test_codecs(W, H), 6000, std::move(tp), W, H);
-
-    // Send first 3 frames
-    for (int i = 0; i < 3; ++i)
-        (void)session.step();
-
-    CHECK(session.stats().in_flight == 3);
-
-    // Inject feedback: all 3 frames displayed
-    tp_ptr->pending_feedback.push_back(make_all_displayed(3));
-
-    // Next step will drain feedback before encoding
-    (void)session.step();
-
-    // After feedback, in_flight should be reduced (frame 4 is the only new one)
-    CHECK(session.stats().in_flight == 1);
-}
-
-TEST_CASE("streaming_session — stats tracking")
-{
-    constexpr size_t W = 512, H = 342;
-    std::vector<bitmap> targets;
-    for (int i = 0; i < 3; ++i)
-        targets.push_back(make_pattern(W, H, 0x55));
-
-    auto tp = std::make_unique<loopback_transport>();
-
-    streaming_session session(make_test_source(std::move(targets)), test_codecs(W, H), 4000, std::move(tp), W, H);
-
-    auto s0 = session.stats();
-    CHECK(s0.frames_sent == 0);
-    CHECK(s0.current_byterate > 0);
-
-    (void)session.step();
-    auto s1 = session.stats();
-    CHECK(s1.frames_sent == 1);
-    CHECK(s1.in_flight == 1);
-}
-
-TEST_CASE("streaming_session — empty source finishes immediately")
-{
-    constexpr size_t W = 512, H = 342;
-    auto tp = std::make_unique<loopback_transport>();
-    auto *tp_ptr = tp.get();
-
-    streaming_session session(make_test_source({}), test_codecs(W, H), 6000, std::move(tp), W, H);
-
-    CHECK(session.step() == 0);
-    CHECK(tp_ptr->sent_frames.empty());
-}
-
-TEST_CASE("streaming_session — feedback with missed frames affects rate")
-{
-    constexpr size_t W = 512, H = 342;
-    std::vector<bitmap> targets;
-    for (int i = 0; i < 20; ++i)
-        targets.push_back(make_pattern(W, H, i % 2 == 0 ? 0x33 : 0xCC));
-
-    auto tp = std::make_unique<loopback_transport>();
-    auto *tp_ptr = tp.get();
-
-    streaming_session session(make_test_source(std::move(targets)), test_codecs(W, H), 6000, std::move(tp), W, H);
-
-    size_t initial_byterate = session.stats().current_byterate;
-
-    // Send 10 frames
-    for (int i = 0; i < 10; ++i)
-        (void)session.step();
-
-    // Report heavy loss: only every other frame displayed
-    feedback_packet fb;
-    fb.last_displayed_seq = 10;
-    fb.history.fill(0x00);
-    // Set bits for even-numbered frames only (50% loss)
-    for (uint32_t seq = 1; seq <= 10; seq += 2)
-    {
-        size_t bit_index = 10 - seq;
-        fb.history[bit_index / 8] |= (1 << (bit_index % 8));
+        const auto p = t.sent(i);
+        ++packets[p.header.tick];
+        bytes[(p.header.tick - 1) / 10] += p.video.size();
+        if (p.header.tick % 10 == 1)
+            first[(p.header.tick - 1) / 10] += p.video.size();
     }
-    tp_ptr->pending_feedback.push_back(fb);
-
-    // Next step drains feedback
-    (void)session.step();
-
-    // Rate should have decreased due to heavy loss
-    CHECK(session.stats().current_byterate <= initial_byterate);
-}
-
-TEST_CASE("streaming_session — process_pending_feedback standalone")
-{
-    constexpr size_t W = 512, H = 342;
-    std::vector<bitmap> targets;
-    for (int i = 0; i < 5; ++i)
-        targets.push_back(make_pattern(W, H, 0xBB));
-
-    auto tp = std::make_unique<loopback_transport>();
-    auto *tp_ptr = tp.get();
-
-    streaming_session session(make_test_source(std::move(targets)), test_codecs(W, H), 6000, std::move(tp), W, H);
-
-    // Send 3 frames
+    for (int tick = 1; tick <= 30; ++tick)
+        CHECK(packets[tick] >= 1);
     for (int i = 0; i < 3; ++i)
-        (void)session.step();
-
-    CHECK(session.stats().in_flight == 3);
-
-    // Inject feedback and process it directly (not via step)
-    tp_ptr->pending_feedback.push_back(make_all_displayed(2));
-    session.process_pending_feedback();
-
-    CHECK(session.stats().in_flight == 1);
+    {
+        CHECK(bytes[i] > 2500); // 75% of 400 bytes for 10 ticks
+        CHECK(bytes[i] < 4000);
+        CHECK(first[i] > bytes[i] * 3 / 4); // Shown as soon as possible
+    }
 }
+
+TEST_CASE("streaming_session — sends missing packets again, the same ones, while there is time")
+{
+    test_session t(1000, 1);
+    t.say(0, 0);
+    double now = 0;
+    for (; now < 40; ++now)
+        (void)t.session->step(now);
+    const auto packets = t.link->sent;
+    REQUIRE(packets.size() > 20);
+
+    t.say(0, static_cast<uint32_t>(packets.size()), {3, 5});
+    (void)t.session->step(now);
+    REQUIRE(t.link->sent.size() >= packets.size() + 2);
+    CHECK(t.link->sent[packets.size()] == packets[2]);
+    CHECK(t.link->sent[packets.size() + 1] == packets[4]);
+    CHECK(t.session->stats().packets_resent == 2);
+
+    //  Not again before some news
+    (void)t.session->step(now + 50);
+    CHECK(t.session->stats().packets_resent == 2);
+
+    //  Too late for them
+    t.say(29, static_cast<uint32_t>(packets.size()), {3, 5});
+    (void)t.session->step(now + 51);
+    CHECK(t.session->stats().packets_resent == 2);
+    CHECK(t.session->stats().packets_lost == 2);
+}
+
+TEST_CASE("streaming_session — losses lower the byte rate")
+{
+    test_session t(1000, 1);
+    const auto initial = t.session->stats().current_byterate;
+    double now = 0;
+    uint32_t tick = 0;
+    for (; now < 300; ++now)
+    {
+        (void)t.session->step(now);
+        if (static_cast<int>(now) % 10 == 9)
+        {
+            const auto last = t.session->stats().packets_sent;
+            std::vector<uint32_t> missing;
+            for (uint32_t seq = 1; seq < last; seq += 3)
+                missing.push_back(seq);
+            tick = std::min(tick + 10, t.session->stats().ticks_sent);
+            t.say(tick, last, missing);
+        }
+    }
+    CHECK(t.session->stats().current_byterate < initial);
+}
+
+TEST_CASE("streaming_session — ignores feedback from another session, or impossible")
+{
+    test_session t(1000, 1);
+    for (int i = 0; i < 40; ++i)
+        (void)t.session->step(i);
+    const auto before = t.session->stats();
+
+    feedback_packet fb;
+    fb.session = 8;
+    fb.tick = 20;
+    t.link->feedbacks.push_back(fb);
+    t.say(20, 1000000);
+    t.say(1000000, 5);
+    for (int i = 40; i < 60; ++i)
+        (void)t.session->step(i);
+    CHECK(t.session->stats().feedbacks_processed == 0);
+    CHECK(t.session->stats().packets_sent == before.packets_sent);
+    CHECK(t.session->stats().client_tick == 0);
+}
+
+TEST_CASE("streaming_session — ends when the client has played everything, or is gone")
+{
+    test_session t(5, 1);
+    t.say(0, 0);
+    for (int i = 0; i < 40; ++i)
+        CHECK(t.session->step(i) == streaming_session::state::streaming);
+    CHECK(t.last_tick() == 6);
+    CHECK(t.sent(t.link->sent.size() - 1).is_end());
+
+    SUBCASE("finished")
+    {
+        t.say(5, t.session->stats().packets_sent);
+        CHECK(t.session->step(41) == streaming_session::state::streaming);
+        t.say(6, t.session->stats().packets_sent);
+        CHECK(t.session->step(42) == streaming_session::state::finished);
+    }
+    SUBCASE("gone")
+    {
+        CHECK(t.session->step(599) == streaming_session::state::streaming);
+        CHECK(t.session->step(601) == streaming_session::state::client_gone);
+    }
+}
+
+TEST_CASE("streaming_session — empty source")
+{
+    test_session t(0, 1);
+    (void)t.session->step(0);
+    REQUIRE(t.link->sent.size() == 1);
+    CHECK(t.sent(0).is_end());
+    CHECK(t.sent(0).header.tick == 1);
+}
+
+} // namespace macflim

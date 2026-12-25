@@ -124,6 +124,8 @@ struct udp_client::impl
         server_addr.sin_port = htons(server_port);
         if (inet_pton(AF_INET, std::string(server_host).c_str(), &server_addr.sin_addr) != 1)
             throw std::runtime_error(std::format("Invalid server address: {}", server_host));
+
+        platform_set_nonblocking(sock);
     }
 
     ~impl()
@@ -180,24 +182,6 @@ udp_client::~udp_client() = default;
 void udp_client::send_hello(const hello_packet &hello)
 {
     impl_->send_to_server(serialize(hello));
-}
-
-hello_ack_packet udp_client::wait_for_hello_ack()
-{
-    //  Socket starts in blocking mode — wait for the ACK
-    std::array<uint8_t, impl::MAX_PACKET> buf;
-    auto n = impl_->recv(buf.data(), buf.size());
-    if (n <= 0)
-        throw std::runtime_error("No response from server");
-
-    auto ack = parse_hello_ack(buf.data(), static_cast<size_t>(n));
-    if (!ack)
-        throw std::runtime_error("Expected HELLO_ACK, got something else");
-
-    //  Switch to non-blocking for the streaming loop
-    platform_set_nonblocking(impl_->sock);
-
-    return *ack;
 }
 
 std::optional<std::vector<uint8_t>> udp_client::receive_packet()

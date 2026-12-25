@@ -26,7 +26,6 @@ IDs (`E5`, `S1`...) are only for reference in this file.
 | Order | Item | Why |
 |---|---|---|
 | 1 | E5 black and white levels | Dots in blacks and whites, in every flim. |
-| 2 | S2 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
 
 ---
 
@@ -80,50 +79,20 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 
 # 3. Streaming server (`src/streaming/`, `flimstreamer`, `flimplayer`)
 
-A working prototype on a good base: a session class without threads or sockets, a separate transport, and a protocol suited to the 68000. In simulation, plain packet loss is handled correctly: no wrong pixel after 10% of frames were lost. The problems are in the assumptions about the network.
+A base that works: a session class without threads or sockets, a separate transport, a protocol suited to the 68000, and tests with a simulated bad network (`test_streaming_loop.cpp`).
 
 ## Defects
 
-### High
-
-**S2. Reordered or duplicated packets corrupt the client's screen for good [run].** `flimplayer.cpp:345` applies frames as they arrive, including late ones and duplicates, and reports them as displayed. The server replays them in order. The two screens differ, and the server doesn't know, so it never repairs them. In simulation, after 4 s of still picture:
-
-| Network | Wrong pixels |
-|---|---|
-| clean, or 10% lost | 0 |
-| 1 frame in 10 arrives after the next one | 23 |
-| 1 frame in 10 duplicated, with invert frames | 12,800 to 86,880 |
-
-Fix in the client: **drop any frame whose number isn't greater than the last one displayed**, and don't report it as displayed. Write this rule in the protocol: the Mac client needs it too.
-
-**S3. Reading outside an array from a network value [run].** `flimstreamer.cpp:89` loops up to `hello.num_codecs` (0 to 255) over 8 entries. A HELLO with 255 made a session with 190 codecs, read past the end of the packet structure. `parse_hello` checks neither the version, nor the size, nor the count. Do it there.
-
-**S4. Any packet can stop the server [run].** `wait_for_hello` throws if the first packet isn't a HELLO, and `flimstreamer` exits with code 1. Ignore the packet and keep waiting.
-
-**S5. Feedback isn't checked [run].** Feedback for frame 1,000,000 after 20 frames was accepted, and the server continued from 1,000,001. Refuse a number above the last one sent. Feedback is also accepted from any address, and from an earlier session [read]: add a session number to HELLO_ACK, FRAME and FEEDBACK.
-
 ### Medium
 
-**S6. Frames don't fit in a packet [run].** With `se30`, all 250 frames were above 1472 bytes (largest 5482), so IP splits them into up to 4 pieces. Losing one loses the frame, and MacTCP has to reassemble them. STREAMING.md says that frames fit. Either limit the budget to one packet, or cut a frame into parts that can each be applied alone: z32 data can be cut between runs. Splitting also makes losses less visible.
-
-**S7. The handshake can hang [read].** The client sends HELLO once and waits for ever, though its header promises an exception after a timeout. If HELLO or its answer is lost, nothing happens. Repeat HELLO until an answer or the first frame arrives.
-
-**S8. Long gaps in feedback [read].**
-
-- Frames older than the 128 of the history are considered missed, even if displayed: the screens can then differ, as in S2.
-- The design says to stop after 2 s without feedback. This isn't implemented: the server sends for ever to a client that left, and `in_flight_` grows without limit.
-- Fix: stop sending, or after a long gap send the whole screen again, over several frames.
-
-**S9. Rate control ignores the newest frames [read].** `streaming_session.cpp:66`: with more than 128 new frames, the loop stops at 128 steps counted from the oldest, before reaching those in the history.
-
-**S10. What was agreed isn't what is used [read].** HELLO_ACK gives the flim's byte rate, not the minimum really used. The client's size is ignored: a 512x342 client gets a larger flim without warning. HELLO_ACK is sent before the flim is decoded, so the client waits for a long flim.
+**S10. The client's size is ignored [read].** A 512x342 client gets a larger flim without warning. TeleFlim says that the flim is too large.
 
 ### Low
 
 - **S11.** The server serves one client, then exits [read].
 - **S12.** `udp_client.cpp:145` uses `iovec` and `recvmsg`, which Windows doesn't have, next to its `_WIN32` code. On Windows, `recvfrom` also reports when the other side closes, and this would throw [read].
-- **S13.** Host names aren't supported, only addresses. `sendto` errors are ignored. An unknown packet ends the reading of feedback for this step. `feedbacks_processed` is always 0 [read].
-- **S14.** STREAMING.md to correct: xor patches (`:356`, `:362`), the HELLO format (the code uses a fixed 22 bytes, without a profile name), the FEEDBACK format (24 bytes), the threshold before raising the rate (120 in the text and a code comment, 60 in the code), the starting rate (50%, 75% in the code), the packet size (`:260`), and the file names.
+- **S13.** Host names aren't supported, only addresses. `sendto` errors are ignored [read].
+- **S14.** Sections 4 to 7 of STREAMING.md describe the old protocol. Keep what is still useful, and delete the rest.
 
 ## Simplifications
 
@@ -133,11 +102,7 @@ Fix in the client: **drop any frame whose number isn't greater than the last one
 
 ## Improvements
 
-- **Keep the current screen.** `current_client_screen()` replays all the frames in flight for each frame sent. Keep a second bitmap, updated when sending, and recompute it only when feedback reports a loss.
-- **Don't decode the whole flim first.** 22 KB per frame, so about 0.8 GB for 10 minutes at 60 frames per second. Decode as frames are needed.
 - **Send the original frames when possible.** When the client has everything and the budget allows, the flim's own frame is already right and costs nothing to compute. Encode only to repair a loss or fit a lower rate.
-- **Sound** isn't in the protocol. Decide this before writing a Mac client: sound can't be late or repaired, and it sets the clock. The Mac's tick is 60.15 Hz, not 60, so the client's clock must lead, through feedback, or the two drift apart.
-- **Test the network.** A transport that loses, reorders, duplicates and delays packets, compared with a real client model after each run, would cover S2, S5, S8 and S9 in the unit tests. Move the client's logic out of `flimplayer.cpp`, away from SDL, so it can be tested.
 
 ---
 
@@ -146,5 +111,3 @@ Fix in the client: **drop any frame whose number isn't greater than the last one
 In a copy of `src/`, with GCC 14 on Apple Silicon. To repeat them:
 
 - E5: videos made with ffmpeg's `color` source (`black`, `white`), with `--pgm-target 'p-%03d.pgm'`.
-- S3 to S6: a small Python UDP client talking to `flimstreamer`.
-- S2: a `transport` in memory, with a client that does what `stream_flim` does.

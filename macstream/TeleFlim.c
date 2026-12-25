@@ -1,15 +1,20 @@
 /*
 	TeleFlim: plays the flim that flimstreamer sends.
 
-	It says hello to the server, then draws each frame as soon as it
-	arrives. The server decides when to send, and encodes what is missing
-	on our screen. For that, we tell it several times a second which frames
-	we displayed. See docs/STREAMING.md for the packets.
+	It says hello to the server, then keeps half a second of packets in
+	reserve. The main loop only receives: an interrupt plays what has to be,
+	60 times per second. We are the clock: we tell the server which tick we
+	play and which packets we got, and it stays ahead of us.
+
+	See docs/STREAMING-SOUND.md, and src/streaming/client_reserve.cpp for the
+	same thing with its tests.
 
 	No sound yet. Click to stop.
 */
 
 #pragma options(!mc68020)			/* to run on a Plus too */
+
+#include <Retrace.h>
 
 #include "MacUDP.h"
 #include "Codec.c"					/* MacFlim's own decoders */
@@ -17,18 +22,24 @@
 #define kServer 0x0A000202L			/* 10.0.2.2: the host, seen from the emulator */
 #define kPort 5004
 
-#define kMaxVideo 1460				/* with the headers, fills an Ethernet packet */
+#define kPacketSize 1472			/* the largest one */
+#define kMaxVideo 1456				/* bytes per tick: fills a packet */
+#define kSlots 64					/* packets that we can keep. A power of 2 */
+#define kDelay 30					/* ticks in reserve before we start */
 #define kBuffer 65536L				/* for the packets MacTCP received */
 #define kReads 8					/* reads waiting at the same time */
-#define kHistory 128				/* frames described in each feedback */
+#define kSends 4					/* the first one can take 2 seconds to end */
+#define kHistory 256				/* packets described in each feedback */
 
 #define kHelloEvery 60				/* ticks */
 #define kFeedbackEvery 6
-#define kSilence 180				/* without a packet for that long, the flim is over */
+#define kQuiet 60					/* ticks without a packet: play what we have */
+#define kLastImage 120				/* the last image stays for that long */
+#define kSilence 600				/* the server is gone */
 
 #define kMagicHello 'FLMS'
 #define kMagicAck 'FLMA'
-#define kMagicFrame 'FLMF'
+#define kMagicData 'FLMD'
 #define kMagicFeedback 'FLMR'
 
 	/* The packets */
@@ -39,12 +50,29 @@ typedef struct
 	short version, width, height, byterate;
 	char dither, codecCount;
 	char codecs[8];
+	short delay;
+	unsigned short session;
 } Hello;
 
-typedef struct { long magic; unsigned long seq; short ticks; char video[2]; } Frame;
-#define kFrameHeader 10
+#define kVersion 2
 
-typedef struct { long magic; unsigned long last; unsigned char history[kHistory/8]; } Feedback;
+typedef struct
+{
+	long magic;
+	unsigned short session;
+	unsigned short soundSize;		/* header included. 0 without sound */
+	unsigned long seq, tick;
+	char data[2];					/* sound, then video. Without any, it is the end */
+} Packet;
+#define kPacketHeader 16
+
+typedef struct
+{
+	long magic;
+	unsigned short session, room;
+	unsigned long tick, last;
+	unsigned char history[kHistory/8];
+} Feedback;
 
 	/* QuickDraw's globals. thePort is the last one, screenBits is lower */
 static char quickdraw[206];
@@ -64,14 +92,32 @@ static struct CodecControlBlock ccb;
 static DisplayProc procs[kCodecCount];
 
 	/* MacTCP ends some calls only at the next VBL, so several reads wait at once */
-static UDPParam reads[kReads], returns[kReads], callPB, sendPB;
+static UDPParam reads[kReads], returns[kReads], callPB, sends[kSends];
 static Ptr stream;
 static short driver;
 
+	/* The reserve. A packet waits in the slot given by its number */
+typedef struct { Packet *p; short size; short full; } Slot;
+static Slot slots[kSlots];
+static unsigned short session;
+static long delay;
+static unsigned long got[256];		/* numbers of the packets received, by their low byte */
+
+	/* Changed by the interrupt */
+static volatile unsigned long tick;		/* being played, from 1 */
+static volatile unsigned long nextSeq = 1;	/* everything before was played, or is lost */
+static volatile Boolean playing, ended, endKnown;
+static volatile long quiet;				/* ticks since the last packet */
+static long pauses, badVideo;
+
+	/* Changed by the main loop, with interrupts off */
+static volatile unsigned long lastSeq, lastTick;	/* the latest that we have */
+
+	/* The VBL task finds our globals with the A5 in front of it */
+static struct { long myA5; VBLTask vbl; } task;
+
 	/* What happened */
-static unsigned long lastSeq;		/* last frame displayed, from 1 */
-static char displayed[256];			/* by the low byte of the frame number */
-static long shown, late, refused, bytes, firstTick, lastTick;
+static long received, late, refused, bytes, startTicks, stopTicks;
 static long idle, baseIdle;			/* turns of the main loop with nothing to do, and in a free second */
 
 	/* Codec.c needs these */
@@ -131,26 +177,33 @@ static short OpenIPP()
 	return pb->ioResult;
 }
 
-	/* Doesn't wait. If the packet before is still there, this one isn't sent */
+	/* Doesn't wait. If all the packets before are still there, this one isn't sent */
 static void Send( Ptr data, short length )
 {
-	static UDPWds wds;
-	if (sendPB.ioResult > 0) return;
-	wds.length = length;
-	wds.ptr = data;
-	wds.end = 0;
-	UDPPrepare( &sendPB, kUDPWrite );
-	sendPB.u.send.host = kServer;
-	sendPB.u.send.port = kPort;
-	sendPB.u.send.wds = (Ptr)&wds;
-	sendPB.u.send.checkSum = 1;
-	UDPCallAsync( &sendPB );
+	static UDPWds wds[kSends];
+	static char copies[kSends][sizeof(Feedback)];
+	UDPParam *pb;
+	short i;
+
+	for (i = 0; i < kSends && sends[i].ioResult > 0; i++) ;
+	if (i == kSends) return;
+	BlockMove( data, copies[i], (long)length );
+	wds[i].length = length;
+	wds[i].ptr = copies[i];
+	wds[i].end = 0;
+	pb = &sends[i];
+	UDPPrepare( pb, kUDPWrite );
+	pb->u.send.host = kServer;
+	pb->u.send.port = kPort;
+	pb->u.send.wds = (Ptr)&wds[i];
+	pb->u.send.checkSum = 1;
+	UDPCallAsync( pb );
 }
 
 static void StartReading( UDPParam *pb )
 {
 	UDPPrepare( pb, kUDPRead );
-	pb->u.receive.timeOut = 2;
+	pb->u.receive.timeOut = 0;		/* wait for ever: a read that gives up would break their order */
 	UDPCallAsync( pb );
 }
 
@@ -218,11 +271,15 @@ static void AddNumber( long n )
 	/* In the middle of the screen. FALSE if it doesn't fit */
 static Boolean PrepareScreen( short width, short height )
 {
+	static short lastWidth, lastHeight;
 	short i;
 	short left = (screen.bounds.right - width)/2 & ~31;
 	short top = (screen.bounds.bottom - height)/2;
 
 	if (left < 0 || top < 0 || width <= 0 || height <= 0 || width & 31) return FALSE;
+	if (width == lastWidth && height == lastHeight) return TRUE;
+	lastWidth = width;
+	lastHeight = height;
 
 	ccb.source_width = width;
 	ccb.source_width8 = width/8;
@@ -240,37 +297,124 @@ static Boolean PrepareScreen( short width, short height )
 
 /* ------------------------------------------------------------ Playing */
 
-static void DrawFrame( Frame *f, short size )
+static void DrawPacket( Packet *p, short size )
 {
-	short codec = f->video[3];
-	unsigned long seq = f->seq;
+	char *video = p->data + p->soundSize;
+	short codec;
+	size -= kPacketHeader + p->soundSize;
+	if (size == 0 && p->soundSize == 0) { ended = TRUE; return; }
+	if (size < 4) return;
+	codec = video[3];
+	if (codec < 0 || codec >= kCodecCount) { badVideo++; return; }
+	(procs[codec])( video + 4, &ccb );
+}
 
-		/* Each frame starts from the screen the one before left. The server
-		   thinks we never got a late one: drawing it would damage the picture */
-	if (seq <= lastSeq) { late++; return; }
-	if (size < kFrameHeader + 4 || codec < 0 || codec >= kCodecCount) { refused++; return; }
+	/* The interrupt: 60 times per second */
+static void PlayTick()
+{
+	unsigned long s;
 
-	(procs[codec])( f->video + 4, &ccb );
+	quiet++;
+	if (ended) return;
+	if (!playing)
+	{
+		if (lastSeq < nextSeq) return;
+		if (lastTick < tick + delay && lastSeq + 1 - nextSeq < kSlots && !endKnown && quiet <= kQuiet) return;
+		playing = TRUE;
+	}
+	if (lastSeq < nextSeq)
+	{
+		playing = FALSE;			/* pause, until the reserve is full again */
+		pauses++;
+		return;
+	}
+	tick++;
+	for (s = nextSeq; s <= lastSeq; s++)
+	{
+		Slot *slot = &slots[(short)s & kSlots-1];
+		if (!slot->full) continue;
+		if (slot->p->tick > tick) break;
+		DrawPacket( slot->p, slot->size );
+		slot->full = FALSE;
+		nextSeq = s + 1;
+	}
+}
 
-	if (seq - lastSeq > 256) lastSeq = seq - 256;
-	while (++lastSeq < seq) displayed[lastSeq & 255] = 0;
-	displayed[seq & 255] = 1;
+static pascal void DoVBL()
+{
+	asm { move.l a5, -(a7)
+	      move.l -4(a0), a5 }
+	task.vbl.vblCount = 1;
+	PlayTick();
+	asm { move.l (a7)+, a5 }
+}
 
-	lastTick = TickCount();
-	if (!shown++) { firstTick = lastTick; idle = 0; }
+static short StartPlaying()
+{
+	task.myA5 = *(long *)0x904;
+	task.vbl.qType = vType;
+	task.vbl.vblAddr = (ProcPtr)DoVBL;
+	task.vbl.vblCount = 1;
+	task.vbl.vblPhase = 0;
+	return VInstall( (QElemPtr)&task.vbl );
+}
+
+	/* Keeps a copy of the packet until its tick */
+static void Keep( Packet *p, short size )
+{
+	Slot *slot;
+	short level, kept = FALSE;
+
+	if (p->session != session || size > kPacketSize || p->seq == 0
+		|| (p->soundSize != 0 && p->soundSize != 376) || size < kPacketHeader + p->soundSize) { refused++; return; }
+	received++;
 	bytes += size;
+	if (got[(short)p->seq & 255] == p->seq) return;		/* we have it already */
+		/* Too late: the server thinks we never got it. Drawing it would damage the picture */
+	if (p->tick <= tick || p->seq < nextSeq) { late++; return; }
+	if (p->seq - nextSeq >= kSlots) { refused++; return; }
+
+	slot = &slots[(short)p->seq & kSlots-1];
+	BlockMove( (Ptr)p, (Ptr)slot->p, (long)size );
+	slot->size = size;
+
+		/* The interrupt may have started its tick meanwhile */
+	asm { dc.w 0x40C0				/* move sr,d0 */
+	      move.w d0, level
+	      dc.w 0x007C, 0x0700 }		/* ori #$0700,sr */
+	if (p->tick > tick && p->seq >= nextSeq)
+	{
+		slot->full = TRUE;
+		if (p->seq > lastSeq) lastSeq = p->seq;
+		if (p->tick > lastTick) lastTick = p->tick;
+		if (size == kPacketHeader) endKnown = TRUE;
+		quiet = 0;
+		kept = TRUE;
+	}
+	asm { move.w level, d0
+	      dc.w 0x46C0 }				/* move d0,sr */
+
+	if (kept) got[(short)p->seq & 255] = p->seq;
+	else late++;
 }
 
 static void SendFeedback()
 {
 	static Feedback feedback;
 	short i;
-	if (sendPB.ioResult > 0) return;
+	unsigned long seq;
+	unsigned char bit = 1, *h = feedback.history;
 	feedback.magic = kMagicFeedback;
+	feedback.session = session;
+	feedback.tick = tick;			/* first: what we get from now on is for later ticks */
+	feedback.room = kSlots - (short)(lastSeq + 1 - nextSeq);
 	feedback.last = lastSeq;
-	for (i = 0; i < kHistory/8; i++) feedback.history[i] = 0;
-	for (i = 0; i < kHistory && i < lastSeq; i++)
-		if (displayed[(lastSeq - i) & 255]) feedback.history[i >> 3] |= 1 << (i & 7);
+	for (i = 0; i < kHistory/8; i++) h[i] = 0;
+	for (i = 0, seq = lastSeq; i < kHistory && seq; i++, seq--)
+	{
+		if (got[(short)seq & 255] == seq) *h |= bit;
+		if (!(bit <<= 1)) { bit = 1; h++; }
+	}
 	Send( (Ptr)&feedback, sizeof(feedback) );
 }
 
@@ -278,16 +422,15 @@ static void SendHello()
 {
 	static Hello hello;
 	hello.magic = kMagicHello;
-	hello.version = 1;
+	hello.version = kVersion;
 	hello.width = 512;
 	hello.height = 342;
 	hello.byterate = kMaxVideo;
-	hello.codecCount = 4;
+	hello.codecCount = 2;			/* not kInvert: losing one would leave the whole screen inverted */
 	hello.codecs[0] = kZ32;
-	hello.codecs[1] = kInvert;
-	hello.codecs[2] = kCopy;
-	hello.codecs[3] = kNull;
-	Send( (Ptr)&hello, 22 );
+	hello.codecs[1] = kCopy;
+	hello.delay = kDelay;
+	Send( (Ptr)&hello, sizeof(hello) );
 }
 
 	/* Until the flim is over, or a click */
@@ -304,8 +447,7 @@ static void Play()
 
 		if (now >= next)
 		{
-			if (!ready) SendHello();
-			else if (shown) SendFeedback();
+			if (ready) SendFeedback(); else SendHello();
 			next = now + (ready ? kFeedbackEvery : kHelloEvery);
 		}
 
@@ -313,7 +455,9 @@ static void Play()
 		{
 			if (!ShareTime()) return;
 		}
-		else if (Button() || shown && now - lastTick > kSilence) return;
+		else if (Button() || ended || quiet > kSilence) break;
+
+		if (playing && !startTicks) { startTicks = now; idle = 0; }
 
 		pb = &reads[i];
 		if (pb->ioResult > 0 || returns[i].ioResult > 0) { idle++; continue; }
@@ -321,20 +465,28 @@ static void Play()
 		if (pb->ioResult == 0 && pb->u.receive.len)
 		{
 			Ptr p = pb->u.receive.buff;
-			if (pb->u.receive.len >= 22 && *(long *)p == kMagicAck && !ready)
+			Hello *h = (Hello *)p;
+			if (ready)
 			{
-				if (!PrepareScreen( ((Hello *)p)->width, ((Hello *)p)->height ))
+				if (*(long *)p == kMagicData && pb->u.receive.len >= kPacketHeader)
+					Keep( (Packet *)p, pb->u.receive.len );
+			}
+			else if (pb->u.receive.len >= sizeof(Hello) && h->magic == kMagicAck && h->version == kVersion)
+			{
+				if (!PrepareScreen( h->width, h->height ))
 				{
 					Say( "\pThis flim is too large for this screen", 2 );
 					WaitClick();
 					return;
 				}
+				session = h->session;
+				delay = h->delay;
 				ready = TRUE;
+				next = 0;			/* tell the server how much room we have */
 				HideCursor();
 				PaintRect( &window->portRect );
+				if (StartPlaying()) return;
 			}
-			else if (*(long *)p == kMagicFrame && ready)
-				DrawFrame( (Frame *)p, pb->u.receive.len );
 
 			UDPPrepare( &returns[i], kUDPBfrReturn );
 			returns[i].u.receive.buff = p;
@@ -343,26 +495,31 @@ static void Play()
 		StartReading( pb );
 		i = (i + 1) % kReads;
 	}
+
+	stopTicks = TickCount();
+	VRemove( (QElemPtr)&task.vbl );
+		/* So that the server knows we are done */
+	for (i = 0; i < 3; i++) SendFeedback();
+	while (ended && TickCount() - stopTicks < kLastImage && !Button()) ;
 }
 
 static void Summary()
 {
-	long ticks = lastTick - firstTick;
-	if (!shown) return;
+	long ticks = stopTicks - startTicks;
+	if (!startTicks) return;
 	if (ticks < 1) ticks = 1;
 	PaintRect( &window->portRect );
 	length = 0;
-	AddNumber( shown ); Add( "\p frames shown, " );
-	AddNumber( lastSeq - shown ); Add( "\p lost, " );
-	AddNumber( late + refused ); Add( "\p ignored" );
+	AddNumber( tick ); Add( "\p ticks played, " );
+	AddNumber( pauses ); Add( "\p pauses" );
 	Say( text, -1 );
 	length = 0;
-	AddNumber( ticks/60 ); Add( "\p seconds, " );
+	AddNumber( received ); Add( "\p packets, " );
+	AddNumber( late ); Add( "\p too late, " );
+	AddNumber( refused + badVideo ); Add( "\p refused, " );
 	AddNumber( bytes*60/ticks/1024 ); Add( "\p KB per second" );
 	Say( text, 0 );
 	length = 0;
-		/* After the last frame, we were idle: not part of the flim */
-	idle -= (TickCount() - lastTick)*(baseIdle/60);
 	Add( "\pProcessor used: " );
 	AddNumber( 100 - idle*60/ticks*100/baseIdle ); Add( "\p%" );
 	Say( text, 1 );
@@ -379,7 +536,7 @@ static void MeasureIdle()
 	{
 		long now = TickCount();
 		if (now >= next) SendHello();
-		if (Button() || shown && now - lastTick > kSilence) break;
+		if (Button()) break;
 		if (reads[0].ioResult > 0 || returns[0].ioResult > 0) baseIdle++;
 		if (now - start >= 60) break;
 	}
@@ -408,6 +565,8 @@ main()
 		return;
 	}
 
+		/* Takes 2 seconds on a Plus. Most flims have this size: don't let the server wait */
+	(void)PrepareScreen( 512, 342 );
 	Say( "\pLooking for the server...", 0 );
 
 	if (OpenIPP())
@@ -420,7 +579,8 @@ main()
 		UDPPrepare( &callPB, kUDPCreate );
 		callPB.u.create.len = kBuffer;
 		callPB.u.create.buff = NewPtr( kBuffer );
-		if (!callPB.u.create.buff || UDPCall( &callPB ))
+		for (i = 0; i < kSlots; i++) slots[i].p = (Packet *)NewPtr( kPacketSize );
+		if (!callPB.u.create.buff || !slots[kSlots-1].p || UDPCall( &callPB ))
 		{
 			Say( "\pThe network doesn't work", 2 );
 			WaitClick();
@@ -433,6 +593,7 @@ main()
 			Play();
 			ShowCursor();
 			Summary();
+			for (i = 0; i < kSends; i++) while (sends[i].ioResult > 0) ShareTime();
 			UDPPrepare( &callPB, kUDPRelease );
 			UDPCall( &callPB );
 		}

@@ -4,8 +4,7 @@
 ///   flimstreamer [--port <port>] [--byterate <n>] <file.flim>
 ///
 /// Loads a .flim file, waits for a client HELLO on the given UDP port (default 5004),
-/// then streams the images to the client at the speed of the flim, processing feedback
-/// to maintain pixel-perfect client state tracking and adaptive rate control.
+/// then stays half a second ahead of what the client plays. See docs/STREAMING-SOUND.md.
 
 #include "codec_spec.hpp"
 #include "flim.hpp"
@@ -19,6 +18,7 @@
 #include <cstdlib>
 #include <format>
 #include <iostream>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -38,6 +38,7 @@ void signal_handler(int /*sig*/)
 }
 
 constexpr uint16_t DEFAULT_PORT = 5004;
+constexpr uint32_t MAX_DELAY = 600; // 10 seconds
 
 struct server_config
 {
@@ -106,19 +107,6 @@ std::vector<codec_spec> build_codecs(const hello_packet &hello, size_t width, si
     return codecs;
 }
 
-/// Send HELLO_ACK echoing back the agreed parameters.
-void send_handshake_response(udp_transport &tp, const flim_info &info, const std::vector<codec_spec> &codecs)
-{
-    hello_ack_packet ack;
-    ack.width = info.width;
-    ack.height = info.height;
-    ack.byterate = info.byterate;
-    ack.num_codecs = static_cast<uint8_t>(std::min(codecs.size(), MAX_CODECS));
-    for (size_t i = 0; i < ack.num_codecs; ++i)
-        ack.codecs[i] = codecs[i].signature;
-    tp.send_hello_ack(ack);
-}
-
 int run_server(const server_config &config)
 {
     if (config.max_byterate > 0)
@@ -132,48 +120,63 @@ int run_server(const server_config &config)
     auto tp = std::make_unique<udp_transport>(config.port);
     std::clog << std::format("Listening on UDP port {}...\n", config.port);
 
-    auto hello = tp->wait_for_hello();
-    std::clog << std::format("Client connected: {}x{}, byterate {}, {} codecs\n", hello.width, hello.height,
-                             hello.byterate, hello.num_codecs);
+    auto hello = tp->wait_for_hello([] { return g_running != 0; });
+    if (!hello)
+        return EXIT_SUCCESS;
+    std::clog << std::format("Client connected: {}x{}, byterate {}, {} codecs, delay {} ticks\n", hello->width,
+                             hello->height, hello->byterate, hello->num_codecs, hello->delay);
 
-    //  Build codecs and send ACK
-    auto codecs = build_codecs(hello, info.width, info.height);
-    send_handshake_response(*tp, info, codecs);
-    std::clog << std::format("Session started with {} codecs\n", codecs.size());
-
-    //  Decode .flim into target bitmaps
+    auto codecs = build_codecs(*hello, info.width, info.height);
     auto source = make_flim_source(config.flim_path);
 
     //  Use the smallest of server-configured, client-requested, and flim-native byterate
-    size_t byterate = std::min<size_t>(hello.byterate, info.byterate);
+    size_t byterate = std::min<size_t>(hello->byterate, info.byterate);
     if (config.max_byterate > 0)
         byterate = std::min(byterate, config.max_byterate);
-    std::clog << std::format("Using byterate {}\n", byterate);
 
-    //  Create session and stream at the speed of the flim
-    streaming_session session(std::move(source), std::move(codecs), byterate, std::move(tp), info.width, info.height);
+    session_config sc;
+    sc.max_byterate = byterate;
+    sc.delay = std::clamp<uint32_t>(hello->delay, 1, MAX_DELAY);
+    sc.session = static_cast<uint16_t>(std::random_device{}() % 65535 + 1);
+
+    hello_ack_packet ack;
+    ack.width = info.width;
+    ack.height = info.height;
+    ack.byterate = static_cast<uint16_t>(byterate);
+    ack.num_codecs = static_cast<uint8_t>(codecs.size());
+    for (size_t i = 0; i < codecs.size(); ++i)
+        ack.codecs[i] = codecs[i].signature;
+    ack.delay = static_cast<uint16_t>(sc.delay);
+    ack.session = sc.session;
+    tp->send_hello_ack(ack);
+    std::clog << std::format("Session {}: {} codecs, byterate {}, delay {} ticks\n", sc.session, codecs.size(),
+                             byterate, sc.delay);
+
+    streaming_session session(std::move(source), std::move(codecs), sc, std::move(tp), info.width, info.height);
 
     const auto start = std::chrono::steady_clock::now();
-
-    while (g_running)
+    auto state = streaming_session::state::streaming;
+    for (size_t i = 0; g_running && state == streaming_session::state::streaming; ++i)
     {
-        if (session.step() == 0)
+        const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        state = session.step(elapsed.count() * 60);
+
+        if (i % 30 == 0)
         {
-            std::clog << "Stream finished.\n";
-            break;
+            auto s = session.stats();
+            std::clog << std::format("\rtick {}, {} ahead, byterate {}, sent again {}, lost {}   ", s.client_tick,
+                                     s.ticks_sent - s.client_tick, s.current_byterate, s.packets_resent,
+                                     s.packets_lost);
         }
-
-        auto s = session.stats();
-        std::clog << std::format("\rFrame {}, byterate {}, in-flight {}, dropped {}   ", s.frames_sent,
-                                 s.current_byterate, s.in_flight, s.frames_dropped);
-
-        //  From the start, so that errors don't add up
-        std::this_thread::sleep_until(start + std::chrono::microseconds(s.ticks_sent * 1000000 / 60));
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
     }
 
-    auto final_stats = session.stats();
-    std::clog << std::format("\nDone: {} frames sent, final byterate {}, dropped {}\n", final_stats.frames_sent,
-                             final_stats.current_byterate, final_stats.frames_dropped);
+    auto s = session.stats();
+    std::clog << std::format("\n{}: {} ticks, {} packets, {} KB, {} sent again, {} lost\n",
+                             state == streaming_session::state::finished      ? "Finished"
+                             : state == streaming_session::state::client_gone ? "The client is gone"
+                                                                              : "Stopped",
+                             s.client_tick, s.packets_sent, s.bytes_sent / 1024, s.packets_resent, s.packets_lost);
 
     return EXIT_SUCCESS;
 }

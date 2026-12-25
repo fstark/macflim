@@ -5,79 +5,87 @@
 namespace macflim
 {
 
-namespace
+client_state_tracker::client_state_tracker(bitmap initial_screen)
+    : confirmed_{std::move(initial_screen)}, expected_{confirmed_}
 {
-
-/// Check if a frame was displayed according to the history bitmap.
-/// Bit 0 of byte 0 = last_displayed_seq, bit 1 = last_displayed_seq-1, etc.
-bool was_displayed(uint32_t frame_seq, uint32_t last_displayed_seq, const std::vector<uint8_t> &history_bytes)
-{
-    uint32_t bit_index = last_displayed_seq - frame_seq;
-    size_t byte_index = bit_index / 8;
-    uint8_t bit_mask = 1u << (bit_index % 8);
-
-    //  Frame is beyond the history window — assume missed
-    if (byte_index >= history_bytes.size())
-        return false;
-
-    return (history_bytes[byte_index] & bit_mask) != 0;
 }
 
-} // namespace
-
-client_state_tracker::client_state_tracker(bitmap initial_screen) : simulated_fb_{std::move(initial_screen)} {}
-
-bitmap client_state_tracker::current_client_screen() const
+const bitmap &client_state_tracker::expected_screen() const
 {
-    //  Start from confirmed state and optimistically apply all in-flight deltas
-    bitmap screen = simulated_fb_;
-    for (const auto &delta : in_flight_)
-        apply_delta(screen, delta);
-    return screen;
+    return expected_;
 }
 
-void client_state_tracker::record_sent(std::vector<uint8_t> delta)
+void client_state_tracker::record_sent(uint32_t tick, std::vector<uint8_t> video, std::vector<uint8_t> packet,
+                                       double now)
 {
-    in_flight_.push_back(std::move(delta));
+    apply_delta(expected_, video);
+    in_flight_.push_back({.seq = next_seq_++,
+                          .tick = tick,
+                          .video = std::move(video),
+                          .packet = std::move(packet),
+                          .sent_at = now,
+                          .sent_count = 1,
+                          .received = false});
 }
 
-void client_state_tracker::process_feedback(uint32_t last_displayed_seq, const std::vector<uint8_t> &history_bytes)
+std::vector<client_state_tracker::outcome> client_state_tracker::process_feedback(const feedback_packet &feedback)
 {
-    //  Stale or duplicate feedback — nothing to do
-    if (last_displayed_seq <= simulated_seq_)
-        return;
+    std::vector<outcome> outcomes;
 
-    //  Replay deltas from simulated_fb_ forward, selectively applying based on history bitmap.
-    //  Frames are consecutive: front of deque is simulated_seq_+1, next is +2, etc.
-    bitmap screen = simulated_fb_;
-    uint32_t frame_seq = simulated_seq_ + 1;
-    while (!in_flight_.empty() && frame_seq <= last_displayed_seq)
+    //  The client can't have received what we didn't send
+    if (feedback.last_seq >= next_seq_)
+        return outcomes;
+
+    for (auto it = in_flight_.begin(); it != in_flight_.end();)
     {
-        if (was_displayed(frame_seq, last_displayed_seq, history_bytes))
-            apply_delta(screen, in_flight_.front());
-        //  Missed frames: skip — screen unchanged for that delta
-
-        in_flight_.pop_front();
-        ++frame_seq;
+        if (!it->received && feedback.received(it->seq))
+        {
+            it->received = true;
+            outcomes.push_back({.played = true, .sent_count = it->sent_count, .video_size = it->video.size()});
+        }
+        //  Its tick started without it: too late
+        if (!it->received && it->tick <= feedback.tick)
+        {
+            outcomes.push_back({.played = false, .sent_count = it->sent_count, .video_size = it->video.size()});
+            it = in_flight_.erase(it);
+        }
+        else
+            ++it;
     }
 
-    simulated_fb_ = std::move(screen);
-    simulated_seq_ = last_displayed_seq;
+    //  The first ones can't change any more
+    while (!in_flight_.empty() && in_flight_.front().received)
+    {
+        apply_delta(confirmed_, in_flight_.front().video);
+        in_flight_.pop_front();
+    }
+
+    bool lost = false;
+    for (const auto &o : outcomes)
+        lost |= !o.played;
+    if (lost)
+    {
+        expected_ = confirmed_;
+        for (const auto &p : in_flight_)
+            apply_delta(expected_, p.video);
+    }
+
+    return outcomes;
 }
 
 uint32_t client_state_tracker::next_seq() const
 {
-    return simulated_seq_ + static_cast<uint32_t>(in_flight_.size()) + 1;
+    return next_seq_;
 }
 
-uint32_t client_state_tracker::simulated_seq() const
+std::deque<client_state_tracker::sent_packet> &client_state_tracker::in_flight()
 {
-    return simulated_seq_;
+    return in_flight_;
 }
 
-size_t client_state_tracker::in_flight_count() const
+const std::deque<client_state_tracker::sent_packet> &client_state_tracker::in_flight() const
 {
-    return in_flight_.size();
+    return in_flight_;
 }
 
 } // namespace macflim

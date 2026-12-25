@@ -10,10 +10,10 @@
 #include "flim.hpp"
 #include "flim_reader.hpp"
 #include "sdl_display.hpp"
+#include "streaming/client_reserve.hpp"
 #include "streaming/protocol.hpp"
 #include "streaming/udp_client.hpp"
 
-#include <array>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -119,78 +119,9 @@ server_address parse_macflim_url(std::string_view url)
     return addr;
 }
 
-/// Tracks which frame sequence numbers were received, producing FEEDBACK history bitmaps.
-/// Bit layout matches protocol.hpp: bit N of the 128-bit field = (last_displayed_seq - N),
-/// stored little-endian across bytes (bit 0 = LSB of byte 0).
-struct frame_history
-{
-    uint32_t last_displayed = 0;
-    std::array<uint8_t, HISTORY_BYTES> bits = {};
-
-    void record(uint32_t seq)
-    {
-        if (last_displayed == 0)
-        {
-            //  First frame ever received
-            last_displayed = seq;
-            bits[0] = 0x01;
-            return;
-        }
-
-        if (seq > last_displayed)
-        {
-            //  Normal case: new frame advances the window
-            shift_left(seq - last_displayed);
-            bits[0] |= 0x01;
-            last_displayed = seq;
-        }
-        else if (seq < last_displayed)
-        {
-            //  Late arrival: still mark it in the history if in range
-            uint32_t offset = last_displayed - seq;
-            if (offset < HISTORY_BITS)
-                bits[offset / 8] |= static_cast<uint8_t>(1u << (offset % 8));
-        }
-    }
-
-    [[nodiscard]] feedback_packet make_feedback() const
-    {
-        feedback_packet fb;
-        fb.last_displayed_seq = last_displayed;
-        fb.history = bits;
-        return fb;
-    }
-
-  private:
-    void shift_left(uint32_t n)
-    {
-        if (n >= HISTORY_BITS)
-        {
-            bits.fill(0);
-            return;
-        }
-
-        size_t byte_shift = n / 8;
-        size_t bit_shift = n % 8;
-
-        //  Shift whole bytes toward higher indices
-        if (byte_shift > 0)
-        {
-            for (size_t i = HISTORY_BYTES; i-- > byte_shift;)
-                bits[i] = bits[i - byte_shift];
-            for (size_t i = 0; i < byte_shift && i < HISTORY_BYTES; ++i)
-                bits[i] = 0;
-        }
-
-        //  Shift remaining bits within bytes
-        if (bit_shift > 0)
-        {
-            for (size_t i = HISTORY_BYTES; i-- > 1;)
-                bits[i] = static_cast<uint8_t>((bits[i] << bit_shift) | (bits[i - 1] >> (8 - bit_shift)));
-            bits[0] = static_cast<uint8_t>(bits[0] << bit_shift);
-        }
-    }
-};
+/// Half a second, and what we have room for
+constexpr uint16_t DELAY = 30;
+constexpr size_t CAPACITY = 256;
 
 /// Build a HELLO packet advertising our capabilities.
 hello_packet build_hello()
@@ -199,36 +130,40 @@ hello_packet build_hello()
     hello.width = 512;
     hello.height = 342;
     hello.byterate = 6000;
-    hello.dither = 0;
-    hello.num_codecs = 5;
-    hello.codecs = {0x00, 0x01, 0x02, 0x03, 0x04}; // null, z16, z32, invert, lines
+    hello.num_codecs = 2;
+    hello.codecs = {0x02, 0x04}; // z32, lines. Not invert: losing one would leave the whole screen inverted
+    hello.delay = DELAY;
     return hello;
 }
 
-/// Drop statistics tracked during streaming.
-struct drop_stats
+/// Say hello until the server answers.
+hello_ack_packet connect(udp_client &client)
 {
-    uint32_t received = 0;    // total FRAME packets pulled from socket
-    uint32_t dropped = 0;     // frames discarded because SPACE was held
-    uint32_t seq_gaps = 0;    // sequence number gaps (frames we never received)
-    uint32_t highest_seq = 0; // highest sequence number seen so far
-    uint32_t feedbacks_sent = 0;
-    uint32_t feedbacks_suppressed = 0; // feedbacks not sent because SPACE was held
-};
+    using namespace std::chrono_literals;
+    for (int i = 0; i < 10; ++i)
+    {
+        client.send_hello(build_hello());
+        const auto until = std::chrono::steady_clock::now() + 1s;
+        while (std::chrono::steady_clock::now() < until)
+        {
+            while (auto pkt = client.receive_packet())
+                if (auto ack = parse_hello_ack(pkt->data(), pkt->size()))
+                    return *ack;
+            std::this_thread::sleep_for(5ms);
+        }
+    }
+    throw std::runtime_error("No answer from the server");
+}
 
 int stream_flim(std::string_view url, bool no_sync)
 {
     auto addr = parse_macflim_url(url);
     std::clog << std::format("Connecting to {}:{}\n", addr.host, addr.port);
 
-    //  Open UDP socket and perform handshake
     udp_client client(addr.host, addr.port);
-    client.send_hello(build_hello());
-    std::clog << "HELLO sent, waiting for ACK...\n";
-
-    auto ack = client.wait_for_hello_ack();
-    std::clog << std::format("Session: {}x{}, byterate {}, {} codecs\n", ack.width, ack.height, ack.byterate,
-                             ack.num_codecs);
+    auto ack = connect(client);
+    std::clog << std::format("Session {}: {}x{}, byterate {}, {} codecs, delay {} ticks\n", ack.session, ack.width,
+                             ack.height, ack.byterate, ack.num_codecs, ack.delay);
 
     //  Set up display — start with all-black (Mac convention: 0xFF = black)
     bitmap screen(ack.width, ack.height);
@@ -236,87 +171,58 @@ int stream_flim(std::string_view url, bool no_sync)
     sdl_display display(ack.width, ack.height, 2, std::format("flimplayer — {}:{}", addr.host, addr.port), !no_sync);
     display.update_screen(screen);
 
-    //  Streaming receive loop
-    frame_history history;
-    drop_stats stats;
-    uint32_t frames_displayed = 0;
-    constexpr auto feedback_interval = std::chrono::milliseconds(100);
-    auto next_feedback = std::chrono::steady_clock::now() + feedback_interval;
+    client_reserve reserve(ack.session, ack.delay, CAPACITY);
+    size_t received = 0, dropped = 0, late = 0;
 
-    std::clog << "SPACE = simulate packet loss, RETURN = log drop stats\n";
+    constexpr auto tick = std::chrono::microseconds(1000000 / 60);
+    constexpr auto feedback_interval = std::chrono::milliseconds(100);
+    auto next_tick = std::chrono::steady_clock::now();
+    auto next_feedback = next_tick;
+
+    std::clog << "SPACE = simulate packet loss, RETURN = log statistics\n";
 
     while (!display.should_quit())
     {
-        //  Sample keyboard state for interactive controls
         const uint8_t *keys = SDL_GetKeyboardState(nullptr);
-        bool dropping = keys[SDL_SCANCODE_SPACE] != 0;
-        bool log_stats = keys[SDL_SCANCODE_RETURN] != 0;
+        const bool dropping = keys[SDL_SCANCODE_SPACE] != 0;
 
-        //  Drain all available FRAME packets
-        bool got_frame = false;
         while (auto pkt = client.receive_packet())
         {
-            auto fv = parse_frame(pkt->data(), pkt->size());
-            if (!fv)
+            auto data = parse_data(pkt->data(), pkt->size());
+            if (!data)
                 continue;
-
-            ++stats.received;
-
-            //  Track sequence gaps (frames the network lost before reaching us)
-            if (stats.highest_seq > 0 && fv->header.seq > stats.highest_seq + 1)
-                stats.seq_gaps += (fv->header.seq - stats.highest_seq - 1);
-            if (fv->header.seq > stats.highest_seq)
-                stats.highest_seq = fv->header.seq;
-
-            //  SPACE held: simulate client-side packet loss
+            ++received;
             if (dropping)
-            {
-                ++stats.dropped;
-                continue;
-            }
-
-            //  Apply video delta to screen
-            apply_delta(screen, fv->video_data, fv->video_len);
-
-            history.record(fv->header.seq);
-            ++frames_displayed;
-            got_frame = true;
+                ++dropped;
+            else if (reserve.receive(*data) == client_reserve::arrival::late)
+                ++late;
         }
 
-        //  Update display if we got new frames
-        if (got_frame)
+        const auto now = std::chrono::steady_clock::now();
+        bool advanced = false;
+        for (; next_tick <= now; next_tick += tick)
+            advanced |= reserve.play_tick(screen);
+        if (advanced)
             display.update_screen(screen);
 
-        //  Send feedback periodically (suppress while dropping to starve the server too)
-        auto now = std::chrono::steady_clock::now();
-        if (history.last_displayed > 0 && now >= next_feedback)
+        if (now >= next_feedback)
         {
-            if (dropping)
-            {
-                ++stats.feedbacks_suppressed;
-            }
-            else
-            {
-                client.send_feedback(history.make_feedback());
-                ++stats.feedbacks_sent;
-            }
+            if (!dropping)
+                client.send_feedback(reserve.make_feedback());
             next_feedback = now + feedback_interval;
+
+            if (keys[SDL_SCANCODE_RETURN] != 0)
+                std::clog << std::format("tick {}, {} ticks in reserve, {} pauses, {} packets received, {} dropped, "
+                                         "{} too late\n",
+                                         reserve.tick(), reserve.ticks_in_reserve(), reserve.pauses(), received,
+                                         dropped, late);
         }
 
-        //  RETURN held: log drop statistics
-        if (log_stats)
-            std::clog << std::format("drops: {} client-side ({} SPACE-dropped + {} network-lost), "
-                                     "{} feedbacks sent / {} suppressed\n",
-                                     stats.dropped + stats.seq_gaps, stats.dropped, stats.seq_gaps,
-                                     stats.feedbacks_sent, stats.feedbacks_suppressed);
-
-        //  Brief sleep to avoid busy-spinning when no frames arrive
-        if (!got_frame)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
-    std::clog << std::format("Done: {} frames displayed, {} received, {} SPACE-dropped, {} network-lost\n",
-                             frames_displayed, stats.received, stats.dropped, stats.seq_gaps);
+    std::clog << std::format("Done: {} ticks played, {} pauses, {} packets received, {} dropped, {} too late\n",
+                             reserve.tick(), reserve.pauses(), received, dropped, late);
     return EXIT_SUCCESS;
 }
 

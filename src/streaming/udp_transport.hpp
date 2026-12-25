@@ -1,7 +1,7 @@
 #pragma once
 
 /// UDP transport implementation for the streaming protocol.
-/// Wraps POSIX/Winsock2 sockets behind the transport interface, sending FRAME and
+/// Wraps POSIX/Winsock2 sockets behind the transport interface, sending DATA and
 /// HELLO_ACK packets to the client and receiving FEEDBACK packets non-blockingly.
 ///
 /// The server creates this after receiving a HELLO from a client. The client address
@@ -10,13 +10,14 @@
 #include "transport.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string_view>
 
 namespace macflim
 {
 
-/// Server-side UDP transport: sends frames to a known client, receives feedback.
+/// Server-side UDP transport: sends packets to a known client, receives feedback.
 class udp_transport final : public transport
 {
   public:
@@ -34,14 +35,18 @@ class udp_transport final : public transport
 
     // --- transport interface ---
 
-    void send_hello_ack(const hello_ack_packet &ack) override;
-    void send_frame(const frame_header &hdr, std::span<const uint8_t> video_data) override;
+    void send(std::span<const uint8_t> packet) override;
+    /// Answers again to a client that repeats its HELLO: it didn't get our answer
     [[nodiscard]] std::optional<feedback_packet> receive_feedback() override;
 
     // --- Server-side handshake ---
 
-    /// Block until a HELLO packet arrives. Returns the parsed packet and stores the client address.
-    [[nodiscard]] hello_packet wait_for_hello();
+    /// Wait for a HELLO, and store the client address. Anything else is ignored.
+    /// keep_waiting is asked several times per second. Returns nullopt when it says no.
+    [[nodiscard]] std::optional<hello_packet> wait_for_hello(const std::function<bool()> &keep_waiting);
+
+    /// Send a HELLO_ACK packet to the client, and remember it.
+    void send_hello_ack(const hello_ack_packet &ack);
 
     /// True if a client address has been set (either via constructor or wait_for_hello).
     [[nodiscard]] bool has_client() const;

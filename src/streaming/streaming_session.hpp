@@ -1,11 +1,12 @@
 #pragma once
 
-/// Server-side streaming session: reads images from a frame_source,
-/// encodes deltas against the tracked client screen, sends them via transport,
-/// and processes feedback to maintain pixel-perfect client state simulation.
+/// Server-side streaming session: reads images from a frame_source, encodes what is missing on the
+/// client's screen, and sends it some time before it has to play.
 ///
-/// The session is driven by step() calls — each call sends one image.
-/// This avoids owning a thread or timer, letting the caller control pacing.
+/// The client is the clock: it tells which tick it plays, and we stay `delay` ticks ahead of it.
+/// If it pauses, we wait. Packets that got lost are sent again while there is time.
+///
+/// The session is driven by step() calls, with the time as a parameter: it has no thread or timer.
 
 #include "adaptive_rate_controller.hpp"
 #include "client_state_tracker.hpp"
@@ -26,42 +27,84 @@ namespace macflim
 /// Statistics exposed for monitoring and testing.
 struct session_stats
 {
-    uint32_t frames_sent = 0;
-    size_t ticks_sent = 0; // How long all the images sent last
-    uint32_t feedbacks_processed = 0;
+    uint32_t packets_sent = 0; // Without counting those sent again
+    size_t packets_resent = 0;
+    size_t packets_lost = 0; // Never played by the client
+    size_t bytes_sent = 0;
+    uint32_t ticks_sent = 0;  // The last tick we sent
+    uint32_t client_tick = 0; // The last tick that the client said it played
+    size_t feedbacks_processed = 0;
     size_t current_byterate = 0;
     size_t in_flight = 0;
-    size_t frames_dropped = 0;
+};
+
+struct session_config
+{
+    size_t max_byterate = 0; // Video bytes per tick
+    uint32_t delay = 30;     // Ticks that the client has in reserve
+    uint16_t session = 0;
 };
 
 /// Server-side streaming session orchestrator.
 class streaming_session
 {
   public:
-    streaming_session(frame_source source, std::vector<codec_spec> codecs, size_t max_byterate,
+    streaming_session(frame_source source, std::vector<codec_spec> codecs, const session_config &config,
                       std::unique_ptr<transport> transport, size_t width, size_t height);
 
-    /// Drain feedback, then encode and send the next image.
-    /// Returns the ticks to wait before the next call, or 0 when the frame source is exhausted.
-    [[nodiscard]] size_t step();
+    enum class state
+    {
+        streaming,
+        finished,   // The client played everything
+        client_gone // No news for a long time
+    };
 
-    /// Drain all pending feedback from the transport and update internal state.
-    void process_pending_feedback();
+    /// Process feedback, and send what has to be. To call about once per tick.
+    /// now: the time, in ticks (1/60 s).
+    state step(double now);
 
     /// Current session statistics.
     [[nodiscard]] session_stats stats() const;
 
-    /// The tracker's current best guess of the client screen (for testing/monitoring).
-    [[nodiscard]] bitmap client_screen() const;
+    /// What the client's screen should be once it has played all that we sent.
+    [[nodiscard]] const bitmap &expected_screen() const;
 
   private:
+    void process_pending_feedback(double now);
+    void send_again(double now);
+    void send_tick(double now);
+    void send(uint32_t tick, std::vector<uint8_t> video, double now);
+
+    /// The tick that the client is playing now, as far as we know
+    [[nodiscard]] double client_tick(double now) const;
+    /// Is there room on the client for one more packet?
+    [[nodiscard]] bool has_room() const;
+
     frame_source source_;
     std::vector<codec_spec> codecs_;
+    session_config config_;
     std::unique_ptr<transport> transport_;
 
     client_state_tracker tracker_;
     adaptive_rate_controller rate_ctrl_;
-    size_t ticks_sent_ = 0;
+
+    //  The image to show, from tick next_tick_ to image_end_ (excluded)
+    std::optional<timed_image> image_;
+    uint32_t next_tick_ = 1;
+    uint32_t image_end_ = 1;
+    size_t image_bytes_ = 0; // that we can still send for it
+    uint32_t end_tick_ = 0;  // 0 until we sent the end
+
+    //  What the client said last
+    feedback_packet feedback_;
+    double feedback_at_ = 0;
+    bool client_moves_ = false;
+
+    double last_step_ = 0;
+    bool started_ = false;
+    double send_now_ = 0; // Bytes we can send without flooding the client
+
+    session_stats stats_;
 };
 
 } // namespace macflim

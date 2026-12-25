@@ -2,13 +2,15 @@
 
 #include "../bitmap.hpp"
 #include "../codec_spec.hpp"
-#include "../decoder.hpp"
-#include "../encode_frame.hpp"
-#include "../streaming/client_state_tracker.hpp"
+#include "../streaming/client_reserve.hpp"
+#include "../streaming/streaming_session.hpp"
 
-#include <cstdint>
+#include <map>
+#include <memory>
 #include <random>
 #include <vector>
+
+/// The server and a client, with a simulated network between them.
 
 namespace macflim
 {
@@ -16,340 +18,232 @@ namespace macflim
 namespace
 {
 
-constexpr size_t W = 512;
-constexpr size_t H = 342;
-constexpr size_t BUDGET = 2000;
+constexpr size_t W = 64, H = 64;
 
-std::vector<codec_spec> test_codecs()
+struct network_config
 {
-    return {make_codec("z32", W, H), make_codec("invert", W, H), make_codec("null", W, H)};
-}
+    double loss = 0;      // Part of the packets, in both directions
+    double duplicate = 0; // Part of the packets that arrive twice
+    double delay = 1;     // Ticks
+    double jitter = 0;    // More ticks, at random: packets arrive in any order
+    double down_from = -1, down_to = -1;
+};
 
-/// Simulate what the real client does: apply deltas it received, skip missed ones.
-/// Returns the client's actual screen state.
-bitmap simulate_client(const bitmap &initial, const std::vector<std::vector<uint8_t>> &deltas,
-                       const std::vector<bool> &received)
+/// Packets on their way, by arrival time
+template <typename T> class wire
 {
-    bitmap screen = initial;
-    for (size_t i = 0; i < deltas.size(); ++i)
-        if (received[i])
-            apply_delta(screen, deltas[i]);
-    return screen;
-}
+  public:
+    wire(const network_config &config, unsigned seed) : config_{config}, random_{seed} {}
 
-/// Build a history byte vector from a received[] vector for a feedback packet.
-/// received[0] is the oldest frame (seq = base_seq+1), received.back() is last_displayed_seq.
-/// The history bitmap encodes bits relative to last_displayed_seq: bit 0 = last_displayed_seq,
-/// bit 1 = last_displayed_seq-1, etc.
-std::vector<uint8_t> build_history(const std::vector<bool> &received, size_t num_bits = 128)
-{
-    std::vector<uint8_t> history(num_bits / 8, 0x00);
-    for (size_t i = 0; i < received.size() && i < num_bits; ++i)
+    void send(const T &packet, double now)
     {
-        //  received[i] corresponds to offset (received.size()-1-i) from last_displayed_seq
-        size_t bit_offset = received.size() - 1 - i;
-        if (bit_offset < num_bits && received[i])
-        {
-            size_t byte_index = bit_offset / 8;
-            uint8_t bit_mask = 1u << (bit_offset % 8);
-            history[byte_index] |= bit_mask;
-        }
+        if (chance() < config_.loss || (now >= config_.down_from && now < config_.down_to))
+            return;
+        for (int copies = chance() < config_.duplicate ? 2 : 1; copies > 0; --copies)
+            packets_.emplace(now + config_.delay + chance() * config_.jitter, packet);
     }
-    return history;
-}
 
-/// Generate a sequence of distinct target bitmaps from a seed, simulating video frames.
-std::vector<bitmap> make_target_sequence(size_t count, int base_seed)
+    std::optional<T> receive(double now)
+    {
+        if (packets_.empty() || packets_.begin()->first > now)
+            return std::nullopt;
+        T packet = packets_.begin()->second;
+        packets_.erase(packets_.begin());
+        return packet;
+    }
+
+  private:
+    double chance()
+    {
+        return std::uniform_real_distribution<double>(0, 1)(random_);
+    }
+
+    network_config config_;
+    std::mt19937 random_;
+    std::multimap<double, T> packets_;
+};
+
+struct world
 {
-    std::vector<bitmap> targets;
-    targets.reserve(count);
+    double now = 0;
+    wire<std::vector<uint8_t>> to_client;
+    wire<feedback_packet> to_server;
+
+    explicit world(const network_config &config, unsigned seed) : to_client{config, seed}, to_server{config, seed + 1}
+    {
+    }
+};
+
+class simulated_transport : public transport
+{
+  public:
+    explicit simulated_transport(world &w) : world_{w} {}
+    void send(std::span<const uint8_t> packet) override
+    {
+        world_.to_client.send({packet.begin(), packet.end()}, world_.now);
+    }
+    std::optional<feedback_packet> receive_feedback() override
+    {
+        return world_.to_server.receive(world_.now);
+    }
+
+  private:
+    world &world_;
+};
+
+struct result
+{
+    streaming_session::state state = streaming_session::state::streaming;
+    session_stats stats;
+    size_t pauses = 0;
+    bool same_screen = false; // The server knows what is on the client's screen
+    size_t wrong_ticks = 0;   // Ticks when the client didn't show the right image
+    uint32_t ticks_played = 0;
+    double time = 0;
+    size_t capacity_used = 0;
+};
+
+/// Plays images that change every `ticks` ticks. client_speed: ticks of the client for one of the server
+result play(size_t count, size_t ticks, const network_config &network, double client_speed = 1, uint32_t delay = 30,
+            size_t capacity = 64, unsigned seed = 1)
+{
+    world w(network, seed);
+    std::vector<bitmap> images;
     for (size_t i = 0; i < count; ++i)
     {
-        bitmap bm(W, H);
-        bm.randomize(base_seed + static_cast<int>(i));
-        targets.push_back(std::move(bm));
+        //  A quarter of the screen changes: the byte rate below is enough for it
+        bitmap image = i ? images.back() : bitmap(W, H);
+        bitmap noise(W, H);
+        noise.randomize(static_cast<int>(i) + 1);
+        image.copy_lines_from(noise, 16 * (i % 4), 16);
+        images.push_back(image);
     }
-    return targets;
+    frame_source source = [&, next = size_t{0}]() mutable -> std::optional<timed_image>
+    {
+        if (next == images.size())
+            return std::nullopt;
+        return timed_image{images[next++], ticks};
+    };
+
+    streaming_session session(source, {make_codec("z32", W, H)}, {.max_byterate = 1400, .delay = delay, .session = 5},
+                              std::make_unique<simulated_transport>(w), W, H);
+    client_reserve client(5, delay, capacity);
+    bitmap screen(W, H);
+    screen.fill(0xFF);
+
+    result r;
+    double client_time = 0, next_feedback = 0;
+    while (r.state == streaming_session::state::streaming && w.now < static_cast<double>(count * ticks) * 3 + 2000)
+    {
+        while (auto packet = w.to_client.receive(w.now))
+        {
+            auto view = parse_data(packet->data(), packet->size());
+            REQUIRE(view.has_value());
+            CHECK(client.receive(*view) != client_reserve::arrival::refused);
+        }
+        for (; client_time < w.now * client_speed; ++client_time)
+            if (client.play_tick(screen) && !client.ended())
+                r.wrong_ticks += !(screen == images[(client.tick() - 1) / ticks]);
+        if (w.now >= next_feedback)
+        {
+            w.to_server.send(client.make_feedback(), w.now);
+            next_feedback += 6;
+        }
+        r.state = session.step(w.now);
+        w.now += 0.5;
+    }
+    r.stats = session.stats();
+    r.pauses = client.pauses();
+    r.same_screen = session.expected_screen() == screen;
+    r.ticks_played = client.tick();
+    r.time = w.now;
+    return r;
 }
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// Core integration: encode → track → client-replay → feedback → re-encode
-// ---------------------------------------------------------------------------
-
-TEST_CASE("streaming loop: no loss — tracker matches client perfectly")
+TEST_CASE("streaming loop: a good network")
 {
-    auto codecs = test_codecs();
-    auto targets = make_target_sequence(10, 100);
-    bitmap initial(W, H);
-    initial.fill(0x00);
-
-    //  Server-side: encoder + tracker
-    bitmap encoder_fb = initial;
-    client_state_tracker tracker(initial);
-    std::vector<std::vector<uint8_t>> all_deltas;
-
-    //  Client-side: independent replay
-    bitmap client_fb = initial;
-
-    for (size_t i = 0; i < targets.size(); ++i)
+    for (size_t ticks : {1, 3, 12})
     {
-        //  Encode against tracker's view of client screen
-        encoder_fb = tracker.current_client_screen();
-        auto result = encode_frame(encoder_fb, targets[i], codecs, BUDGET);
-        auto delta = result.get_video_encoded_data();
-
-        tracker.record_sent(delta);
-        all_deltas.push_back(delta);
-
-        //  Client receives and applies
-        apply_delta(client_fb, delta);
+        auto r = play(600 / ticks, ticks, {});
+        CHECK(r.state == streaming_session::state::finished);
+        CHECK(r.ticks_played == 601);
+        CHECK(r.wrong_ticks == 0);
+        CHECK(r.pauses == 0);
+        CHECK(r.stats.packets_resent == 0);
+        CHECK(r.same_screen);
+        CHECK(r.time < 660);
     }
-
-    //  Feedback: all displayed
-    std::vector<bool> received(targets.size(), true);
-    auto history = build_history(received);
-    tracker.process_feedback(static_cast<uint32_t>(targets.size()), history);
-
-    CHECK(tracker.current_client_screen() == client_fb);
-    CHECK(tracker.simulated_seq() == targets.size());
-    CHECK(tracker.in_flight_count() == 0);
 }
 
-TEST_CASE("streaming loop: single frame loss — tracker reconstructs damaged state")
+TEST_CASE("streaming loop: the client is the clock")
 {
-    auto codecs = test_codecs();
-    auto targets = make_target_sequence(8, 200);
-    bitmap initial(W, H);
-    initial.fill(0x00);
+    //  A Mac plays 60.15 ticks per second. Following the server's clock, 30 ticks would be gone in 3'24"
+    auto r = play(1200, 30, {}, 60.147 / 60);
+    CHECK(r.state == streaming_session::state::finished);
+    CHECK(r.pauses == 0);
+    CHECK(r.wrong_ticks == 0);
+    CHECK(r.time < 36000);
 
-    bitmap encoder_fb = initial;
-    client_state_tracker tracker(initial);
-    std::vector<std::vector<uint8_t>> all_deltas;
-
-    for (size_t i = 0; i < targets.size(); ++i)
-    {
-        encoder_fb = tracker.current_client_screen();
-        auto result = encode_frame(encoder_fb, targets[i], codecs, BUDGET);
-        auto delta = result.get_video_encoded_data();
-        tracker.record_sent(delta);
-        all_deltas.push_back(delta);
-    }
-
-    //  Client missed frame 4 (index 3)
-    std::vector<bool> received(targets.size(), true);
-    received[3] = false;
-
-    bitmap client_fb = simulate_client(initial, all_deltas, received);
-
-    auto history = build_history(received);
-    tracker.process_feedback(static_cast<uint32_t>(targets.size()), history);
-
-    CHECK(tracker.current_client_screen() == client_fb);
+    CHECK(play(200, 6, {}, 0.8).pauses == 0);
+    CHECK(play(200, 6, {}, 1.2).pauses == 0);
 }
 
-TEST_CASE("streaming loop: burst loss — multiple consecutive frames missed")
+TEST_CASE("streaming loop: packets lost on the way are sent again before anybody sees it")
 {
-    auto codecs = test_codecs();
-    auto targets = make_target_sequence(12, 300);
-    bitmap initial(W, H);
-    initial.fill(0x00);
+    auto r = play(600, 1, {.loss = 0.05, .delay = 1});
+    CHECK(r.state == streaming_session::state::finished);
+    CHECK(r.stats.packets_resent > 20);
+    CHECK(r.stats.packets_lost <= 2);
+    CHECK(r.wrong_ticks < 60);
+    CHECK(r.pauses == 0);
+    CHECK(r.same_screen);
 
-    bitmap encoder_fb = initial;
-    client_state_tracker tracker(initial);
-    std::vector<std::vector<uint8_t>> all_deltas;
-
-    for (size_t i = 0; i < targets.size(); ++i)
-    {
-        encoder_fb = tracker.current_client_screen();
-        auto result = encode_frame(encoder_fb, targets[i], codecs, BUDGET);
-        auto delta = result.get_video_encoded_data();
-        tracker.record_sent(delta);
-        all_deltas.push_back(delta);
-    }
-
-    //  Client missed frames 4,5,6 (indices 3,4,5) — burst loss
-    std::vector<bool> received(targets.size(), true);
-    received[3] = false;
-    received[4] = false;
-    received[5] = false;
-
-    bitmap client_fb = simulate_client(initial, all_deltas, received);
-
-    auto history = build_history(received);
-    tracker.process_feedback(static_cast<uint32_t>(targets.size()), history);
-
-    CHECK(tracker.current_client_screen() == client_fb);
+    //  With more delay, nothing is lost for good
+    r = play(600, 1, {.loss = 0.05, .delay = 1}, 1, 60, 128);
+    CHECK(r.stats.packets_lost == 0);
+    CHECK(r.wrong_ticks == 0);
 }
 
-TEST_CASE("streaming loop: incremental feedback — encode continues between feedback packets")
+TEST_CASE("streaming loop: the server always knows the client's screen")
 {
-    auto codecs = test_codecs();
-    auto targets = make_target_sequence(12, 400);
-    bitmap initial(W, H);
-    initial.fill(0x00);
-
-    bitmap encoder_fb = initial;
-    client_state_tracker tracker(initial);
-    std::vector<std::vector<uint8_t>> all_deltas;
-    std::vector<bool> client_received;
-    bitmap client_fb = initial;
-
-    //  Phase 1: send frames 1–6, no feedback yet
-    for (size_t i = 0; i < 6; ++i)
+    for (unsigned seed = 1; seed <= 30; ++seed)
     {
-        encoder_fb = tracker.current_client_screen();
-        auto result = encode_frame(encoder_fb, targets[i], codecs, BUDGET);
-        auto delta = result.get_video_encoded_data();
-        tracker.record_sent(delta);
-        all_deltas.push_back(delta);
-
-        //  Client receives all except frame 3 (index 2)
-        bool got_it = (i != 2);
-        client_received.push_back(got_it);
-        if (got_it)
-            apply_delta(client_fb, delta);
+        CAPTURE(seed);
+        network_config network;
+        network.loss = 0.02 * (seed % 10);
+        network.duplicate = seed % 3 ? 0.1 : 0;
+        network.delay = 1 + seed % 4;
+        network.jitter = seed % 5 * 3;
+        auto r = play(300 / (1 + seed % 3), 1 + seed % 3, network, 1, 20 + seed, 64, seed);
+        CHECK(r.state == streaming_session::state::finished);
+        CHECK(r.same_screen);
     }
-
-    CHECK(tracker.in_flight_count() == 6);
-
-    //  Feedback arrives for frames 1–6 (frame 3 missed)
-    auto history1 = build_history(client_received);
-    tracker.process_feedback(6, history1);
-
-    CHECK(tracker.simulated_seq() == 6);
-    CHECK(tracker.in_flight_count() == 0);
-    CHECK(tracker.current_client_screen() == client_fb);
-
-    //  Phase 2: encode and send frames 7–12, now encoding against corrected state
-    for (size_t i = 6; i < 12; ++i)
-    {
-        encoder_fb = tracker.current_client_screen();
-        auto result = encode_frame(encoder_fb, targets[i], codecs, BUDGET);
-        auto delta = result.get_video_encoded_data();
-        tracker.record_sent(delta);
-        all_deltas.push_back(delta);
-
-        //  Client receives all phase-2 frames
-        client_received.push_back(true);
-        apply_delta(client_fb, delta);
-    }
-
-    //  Feedback for frames 7–12 (all displayed)
-    auto history2 = build_history(client_received);
-    tracker.process_feedback(12, history2);
-
-    CHECK(tracker.current_client_screen() == client_fb);
-    CHECK(tracker.simulated_seq() == 12);
-    CHECK(tracker.in_flight_count() == 0);
 }
 
-TEST_CASE("streaming loop: self-correcting property — quality improves after loss feedback")
+TEST_CASE("streaming loop: when the network stops, the flim pauses, then goes on without skipping")
 {
-    auto codecs = test_codecs();
-    bitmap initial(W, H);
-    initial.fill(0x00);
-
-    //  Create a stable target — all frames want the same image
-    bitmap target(W, H);
-    target.randomize(500);
-
-    bitmap encoder_fb = initial;
-    client_state_tracker tracker(initial);
-    std::vector<std::vector<uint8_t>> all_deltas;
-    std::vector<bool> client_received;
-    bitmap client_fb = initial;
-
-    //  Phase 1: 5 frames, frame 2 missed. Server doesn't know yet.
-    for (size_t i = 0; i < 5; ++i)
+    for (double length : {20, 60, 120, 300})
     {
-        encoder_fb = tracker.current_client_screen();
-        auto result = encode_frame(encoder_fb, target, codecs, BUDGET);
-        auto delta = result.get_video_encoded_data();
-        tracker.record_sent(delta);
-        all_deltas.push_back(delta);
-
-        bool got_it = (i != 1);
-        client_received.push_back(got_it);
-        if (got_it)
-            apply_delta(client_fb, delta);
+        CAPTURE(length);
+        auto r = play(600, 1, {.down_from = 200, .down_to = 200 + length});
+        CHECK(r.state == streaming_session::state::finished);
+        CHECK(r.ticks_played == 601);
+        CHECK(r.pauses == (length > 30 ? 1 : 0));
+        CHECK(r.stats.packets_lost == 0);
+        CHECK(r.wrong_ticks == 0);
+        CHECK(r.same_screen);
+        CHECK(r.time < 600 + 70 + length);
     }
-
-    double quality_before_feedback = client_fb.proximity(target);
-
-    //  Feedback arrives: server learns about the miss
-    auto history = build_history(client_received);
-    tracker.process_feedback(5, history);
-    CHECK(tracker.current_client_screen() == client_fb);
-
-    //  Phase 2: 10 more frames, all received. Server now encodes against the true damaged state.
-    for (size_t i = 0; i < 10; ++i)
-    {
-        encoder_fb = tracker.current_client_screen();
-        auto result = encode_frame(encoder_fb, target, codecs, BUDGET);
-        auto delta = result.get_video_encoded_data();
-        tracker.record_sent(delta);
-
-        client_received.push_back(true);
-        apply_delta(client_fb, delta);
-
-        //  Immediate feedback for simplicity
-        auto h = build_history(client_received);
-        tracker.process_feedback(static_cast<uint32_t>(client_received.size()), h);
-    }
-
-    double quality_after_recovery = client_fb.proximity(target);
-
-    //  Quality should have improved: the self-correcting deltas fix the damage
-    CHECK(quality_after_recovery > quality_before_feedback);
-    //  Should be quite close to the target after 10 corrective frames
-    CHECK(quality_after_recovery > 0.8);
 }
 
-TEST_CASE("streaming loop: random loss pattern — tracker always matches client")
+TEST_CASE("streaming loop: a small memory is enough, and is never overflowed")
 {
-    auto codecs = test_codecs();
-    auto targets = make_target_sequence(30, 600);
-    bitmap initial(W, H);
-    initial.fill(0x00);
-
-    bitmap encoder_fb = initial;
-    client_state_tracker tracker(initial);
-    std::vector<std::vector<uint8_t>> all_deltas;
-    std::vector<bool> client_received;
-    bitmap client_fb = initial;
-
-    //  ~20% random packet loss
-    std::mt19937 rng(42);
-    std::uniform_int_distribution<int> dist(0, 4);
-
-    for (size_t i = 0; i < targets.size(); ++i)
-    {
-        encoder_fb = tracker.current_client_screen();
-        auto result = encode_frame(encoder_fb, targets[i], codecs, BUDGET);
-        auto delta = result.get_video_encoded_data();
-        tracker.record_sent(delta);
-        all_deltas.push_back(delta);
-
-        bool got_it = (dist(rng) != 0); // ~20% loss
-        client_received.push_back(got_it);
-        if (got_it)
-            apply_delta(client_fb, delta);
-
-        //  Feedback every 5 frames
-        if ((i + 1) % 5 == 0)
-        {
-            auto history = build_history(client_received);
-            tracker.process_feedback(static_cast<uint32_t>(i + 1), history);
-            CHECK(tracker.current_client_screen() == client_fb);
-        }
-    }
-
-    //  Final feedback
-    auto history = build_history(client_received);
-    tracker.process_feedback(static_cast<uint32_t>(targets.size()), history);
-    CHECK(tracker.current_client_screen() == client_fb);
+    //  play() checks that the client refuses no packet
+    auto r = play(200, 3, {.loss = 0.05}, 1, 30, 20);
+    CHECK(r.state == streaming_session::state::finished);
+    CHECK(r.same_screen);
 }
 
 } // namespace macflim
