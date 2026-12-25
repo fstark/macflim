@@ -1,0 +1,81 @@
+# Streaming to a real Mac: what to run, what to note
+
+For an SE or an SE/30 with an Ethernet card. "The computer" is the modern one, which runs the servers. Only tested in an emulator so far, with System 7.0.1, MacTCP 2.0.6 and 4 MB of memory or more.
+
+## Before
+
+On the computer, at the root of macflim:
+
+```
+make -C src && make -C src tools
+./flimmaker samples/Sweet_Dreams.mp4 --from 40 --duration 60 --profile plus --flim sweet.flim
+./flimmaker samples/Sweet_Dreams.mp4 --from 55 --duration 10 --profile se30 --flim se30.flim
+macstream/disk.sh            # makes release/build/MacFlim Streaming.dsk (800K)
+ipconfig getifaddr en0       # the address of the computer (en0 may be another name)
+```
+
+**Firewall** (macOS): in System Settings > Network > Firewall > Options, "Python" must be allowed to receive connections, for NetSpeed. For `flimstreamer`, macOS should ask the first time: Allow.
+
+On the Mac:
+
+1. In the MacTCP control panel, choose Ethernet. Then More: address given manually, on the same network as the computer and not used by anything else. Restart.
+2. Copy NetSpeed and TeleFlim to the hard disk. They remember the address of the server, so they must not run from a locked disk.
+
+## 1. Does the network work? NetSpeed
+
+On the computer:
+
+```
+python3 tests/netspeed/net_speed.py 978:60 1472:60 1472:75 1472:120
+```
+
+Then open NetSpeed on the Mac. Type the address of the computer, and Return. The test takes 20 seconds, and the results are on the computer. Copy them all.
+
+| Size, packets per second | Lost, emulator | Processor, emulated SE | Processor, emulated Mac II |
+|---|---|---|---|
+| 978, 60 | 0% | 51% | 37% |
+| 1472, 60 | 0% | 53% | 38% |
+| 1472, 75 | 0% | 60% | 41% |
+| 1472, 120 | 0% | 83% | 52% |
+
+A real card costs more. **On an SE, the first two lines decide:** TeleFlim needs about 30% more for the picture and the sound.
+
+If nothing happens:
+
+- NetSpeed shows the address of the Mac. If there is none, or a strange one, the problem is in MacTCP.
+- Try `ping` with that address, from the computer. If it answers, the problem is the firewall, or the address typed on the Mac.
+
+## 2. Does it play? TeleFlim
+
+On the computer. The server serves one Mac, then ends: start it again each time.
+
+```
+./flimstreamer sweet.flim
+```
+
+Open TeleFlim on the Mac, type the address, and Return. It plays one minute. Take a photo of the last screen.
+
+| Last screen | Emulated SE | Emulated Mac II |
+|---|---|---|
+| Pauses | 0 | 0 |
+| Late images | 118 | 0 |
+| Processor used | 85% | 68% |
+| Longest time between two ticks | 24 ms | 21 ms |
+| Very late | 1 | 0 |
+
+**The longest time between two ticks is the number we want most.** It says whether the network card blocks our interrupts. On an SE, the sound suffers from about 24 ms, and on an SE/30 from about 33 ms.
+
+Listen for: clicks, echoes (the same tick twice), holes. Look for: a picture that stays wrong, or tears.
+
+On an SE/30, also play `se30.flim`: 73% of the emulated Mac II.
+
+If the SE can't follow, try fewer bytes: `./flimstreamer --byterate 800 sweet.flim`. The normal value there is 1200. The emulated SE then uses about 75% of its processor instead of 85%.
+
+## To note for each Mac
+
+- Model, memory, System, card, and the version of MacTCP
+- The results of NetSpeed
+- A photo of the last screen of TeleFlim, for each flim
+- What you heard and saw
+
+On a Mac with Sound Manager 3 (maybe a IIsi, LC or Color Classic), expect clicks: TeleFlim can't avoid them yet.

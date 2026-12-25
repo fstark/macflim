@@ -347,7 +347,7 @@ static Boolean PrepareScreen( short width, short height )
 		interrupt then only has to write the rest, and has 4 to 8 ms for it.
 	*/
 
-#define VIA(n) (*(volatile unsigned char *)(0xEFE1FEL + (n)*512L))
+#define VIA(n) (*(volatile unsigned char *)(*(Ptr *)0x1D4 + (n)*512L))
 #define kVIABufferB 0				/* bit 7 is 0 when the sound is on */
 #define kVIATimerLow 4				/* timer 1 belongs to the sound driver, which sleeps */
 #define kVIATimerHigh 5				/* decreases every 7.3 lines of the screen */
@@ -370,7 +370,17 @@ static unsigned char timerInterrupt;
 	   Times are in units of the timer: a tick is 51 of them, 16.6 ms */
 static short longest;
 static long veryLate;
-#define kVeryLate 76
+#define kVeryLate 76				/* the start of the sound was wrong */
+#define kDriverVeryLate 102			/* the sound driver had nothing left to play */
+
+static void MeasureTick( short limit )
+{
+	short elapsed = 0xFF - VIA( kVIATimerHigh );
+	if (tick && elapsed > longest) longest = elapsed;
+	if (tick && elapsed >= limit) veryLate++;
+	VIA( kVIATimerLow ) = 0xFF;
+	VIA( kVIATimerHigh ) = 0xFF;		/* starts it */
+}
 
 static Boolean HasDirectSound()
 {
@@ -535,14 +545,7 @@ static void PlayTick()
 {
 	Ptr sound;
 
-	if (directSound)
-	{
-		short elapsed = 0xFF - VIA( kVIATimerHigh );
-		if (tick && elapsed > longest) longest = elapsed;
-		if (tick && elapsed >= kVeryLate) veryLate++;
-		VIA( kVIATimerLow ) = 0xFF;
-		VIA( kVIATimerHigh ) = 0xFF;	/* starts it */
-	}
+	if (directSound) MeasureTick( kVeryLate );
 	if (!MayAdvance( tick )) { Silence(); return; }
 	tick++;
 	if (!directSound) return;
@@ -597,6 +600,7 @@ static pascal void SoundDone()
 	      move.l -4(a0), a5
 	      subq.l #4, a0
 	      move.l a0, w }
+	MeasureTick( kDriverVeryLate );
 	if (w->pb.ioParam.ioResult < 0) driverFailed = TRUE;
 	else if (!stopping)
 	{
@@ -859,7 +863,7 @@ static void Summary()
 	Add( "\pProcessor used: " );
 	AddNumber( 100 - idle*60/ticks*100/baseIdle ); Add( "\p%" );
 	Say( text, 1 );
-	if (directSound)
+	if (directSound || driverSound)
 	{
 		length = 0;
 		Add( "\pLongest time between two ticks: " );

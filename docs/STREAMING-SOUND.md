@@ -146,7 +146,7 @@ It also answers the question of giving time to the system. While playing, nobody
 
 ## To check early
 
-- **Interrupts blocked by a real network card.** We need ours at every tick. The floppy driver switches interrupts off while it reads, and the driver of a network card could do the same. The emulator can't tell. On a Plus, the last screen of TeleFlim shows the longest time between two ticks, and how many were more than 8 ms late. If a tick is missed, the hardware plays the sound of the one before again.
+- **Interrupts blocked by a real network card.** We need ours at every tick. The floppy driver switches interrupts off while it reads, and the driver of a network card could do the same. The emulator can't tell. The last screen of TeleFlim shows the longest time between two ticks, and how many were too late for the sound: more than 8 ms on a Plus, a whole tick on a Mac II. If a tick is missed, a Plus plays the sound of the one before again. What to run on a real Mac: [REAL-MACS.md](../macstream/REAL-MACS.md).
 - **Sound Manager 3** (IIsi, LC or Color Classic with a recent System): clicks are likely, see above.
 - **Real Ethernet cards**, above all on a Plus, where they use the SCSI port. They will be slower than in the emulator.
 

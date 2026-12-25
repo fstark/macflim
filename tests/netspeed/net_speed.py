@@ -19,7 +19,7 @@ MAGIC = 0x4E53
 END, BYE = 0x7FFF, 0x7FFE
 SECONDS = float(os.environ.get("SECONDS_PER_PHASE", 3))
 SHARE = int(os.environ.get("SHARE", 0))  # 1: the Mac calls WaitNextEvent while it receives
-WAIT = float(os.environ.get("WAIT", 80))
+WAIT = float(os.environ.get("WAIT", 600))
 DEFAULT = ["200:60", "500:60", "978:60", "978:120", "978:240", "978:480", "1400:60", "2900:60", "5800:60"]
 
 
@@ -31,8 +31,12 @@ def main():
     # faster than real time says it more often: wait until it has slowed down.
     s.settimeout(WAIT)
     last = 0
+    print(f"waiting for NetSpeed on port {PORT}", flush=True)
     while True:
-        _, mac = s.recvfrom(2000)
+        try:
+            _, mac = s.recvfrom(2000)
+        except socket.timeout:
+            sys.exit("NetSpeed didn't call. Is the address right? Does the firewall let Python receive?")
         now = time.monotonic()
         if last and now - last > 1.5:
             break
