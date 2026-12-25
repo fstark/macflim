@@ -10,7 +10,7 @@ Defects, simplifications and improvements found in the Mac player (`macsrc/`), t
 - **[read]**: found by reading only. Confirm it before fixing.
 - **[check]**: depends on something not verified (a resource, a Mac model, the 68K compiler's behaviour).
 
-IDs (`M7`, `E5`, `S1`...) are only for reference in this file.
+IDs (`E5`, `S1`...) are only for reference in this file.
 
 ## Before you start
 
@@ -31,12 +31,6 @@ IDs (`M7`, `E5`, `S1`...) are only for reference in this file.
 ---
 
 # 1. Mac player (`macsrc/`)
-
-## Defects
-
-### High
-
-**M7. Directory IDs cut to 16 bits [read].** HFS directory IDs are `long`. They are `short` in `struct LibraryEntryFlim` (`Library.c:27`). Flims in directories with an ID above 32767, common on large or old disks, are not found. The library structure is saved in the 'FLIM' resource: changing it needs a version bump and a migration.
 
 ## Simplifications
 

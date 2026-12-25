@@ -24,7 +24,7 @@ struct LibraryEntryFlim
 	long fileSize;		//	DLNG
 	char name[32];		//	P01F
 	short vRefNum;		//	DWRD
-	short dirID;		//	DWRD
+	short dirID16;		//	DWRD	Low 16 bits only: use LibraryEntryGetDirID
 	short width;		//	DWRD
 	short height;		//	DWRD
 	Boolean dummy0:1;	//	BBIT
@@ -41,7 +41,26 @@ struct LibraryEntryFlim
 	long ticks;			//	DLNG
 	short byterate;		//	DWRD
 	char fName[1];		//	PSTR
+//	long dirID;			//	DLNG	From version 2, just after fName (may be at an odd address)
+						//	At the end, so MacFlim 2.1 and before can still read the library
 };
+
+//	-------------------------------------------------------------------
+//	Directory of the flim
+//	Version 1 only has 16 bits: right for IDs up to 65535
+//	-------------------------------------------------------------------
+
+static long LibraryEntryGetDirID( Handle flimResource )
+{
+	struct LibraryEntryFlim *lef = (struct LibraryEntryFlim *)*flimResource;
+	long dirID = (unsigned short)lef->dirID16;
+	Size size = GetHandleSize( flimResource );
+
+	if (lef->version>=0x02 && size>=sizeof( long ))
+		BlockMove( *flimResource+size-sizeof( long ), &dirID, sizeof( long ) );
+
+	return dirID;
+}
 
 typedef enum
 {
@@ -894,6 +913,7 @@ Boolean LibraryAddFlim( LibraryPtr *lib, Str255 fName, short vRefNum, long dirID
 	struct LibraryEntry *e;
 	struct LibraryEntryFlim *lef;
 	FlimPtr flim;
+	Size size;
 	
 	flim = FlimOpenByName( fName, vRefNum, dirID, kHFS );
 	if (!flim)
@@ -907,11 +927,11 @@ Boolean LibraryAddFlim( LibraryPtr *lib, Str255 fName, short vRefNum, long dirID
 	lef = (struct LibraryEntryFlim *)*(e->flim);
 
 	lef->reservedZero = 0x00;
-	lef->version = 0x01;
+	lef->version = 0x02;
 	lef->fileSize = LibraryGetFileSize( fName, vRefNum, dirID );
 
 	lef->vRefNum = vRefNum;
-	lef->dirID = dirID;
+	lef->dirID16 = dirID;
 	{
 		struct FlimInfo *info = FlimGetInfo( flim );
 		lef->width = info->width;
@@ -925,7 +945,9 @@ Boolean LibraryAddFlim( LibraryPtr *lib, Str255 fName, short vRefNum, long dirID
 	StrCpyPP( (void *)(lef->name), fName );
 	LibraryCleanName( (void*)lef->name );
 	StrCpyPP( (void *)(lef->fName), fName );
-	SetHandleSize( e->flim, sizeof(struct LibraryEntryFlim)+fName[0]-1 );
+	size = sizeof(struct LibraryEntryFlim)+fName[0]-1;
+	BlockMove( &dirID, *(e->flim)+size, sizeof( long ) );
+	SetHandleSize( e->flim, size+sizeof( long ) );
 	e->pict = (Handle)FlimCreatePoster( flim );
 	e->selected = FALSE;
 	e->needsUpdate = TRUE;
@@ -1116,14 +1138,14 @@ FlimPtr LibraryOpenFlim( LibraryPtr lib, int index )
 {
 	FlimPtr flim;
 	struct LibraryEntryFlim *lef = GetLEF( lib, index );
-	Str255 name;
+	long dirID = LibraryEntryGetDirID( lib->entries[index].flim );
 
 	//	#### if volumes have been re-ordered, this may be slow and even do floppy access...
 	//	We could get the vRefNum back from the flim and update the library
-	flim = FlimOpenByNameAnyVolumes( (void*)lef->fName, lef->vRefNum, lef->dirID, kHFS );
+	flim = FlimOpenByNameAnyVolumes( (void*)lef->fName, lef->vRefNum, dirID, kHFS );
 	if (!flim)
 	{
-		switch (ErrorCannotOpenFlimFile( FlimError(), lef->fName, lef->vRefNum, lef->dirID ))
+		switch (ErrorCannotOpenFlimFile( FlimError(), lef->fName, lef->vRefNum, dirID ))
 		{
 			case 0:	//	ignore
 				break;
@@ -1291,6 +1313,6 @@ void LibraryGet( LibraryPtr lib, int index, Str255 fName, short *vRefNum, long *
 	struct LibraryEntryFlim *lef = GetLEF( lib, index );
 	StrCpyPP( fName, (void*)lef->fName );
 	*vRefNum = lef->vRefNum;
-	*dirID = lef->dirID;
+	*dirID = LibraryEntryGetDirID( lib->entries[index].flim );
 	LibraryUnloadEntry( lib, index );
 }
