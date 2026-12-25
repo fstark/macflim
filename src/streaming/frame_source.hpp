@@ -7,8 +7,10 @@
 #include "../bitmap.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
+#include <vector>
 
 namespace macflim
 {
@@ -18,6 +20,7 @@ struct timed_image
 {
     bitmap image;
     size_t ticks = 1;
+    std::vector<uint8_t> sound = {}; // 370 samples per tick, or empty
 };
 
 /// Callable that returns the next image, or nullopt when the source is exhausted.

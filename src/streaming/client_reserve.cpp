@@ -33,7 +33,10 @@ client_reserve::arrival client_reserve::receive(const data_view &packet)
     if (seq - next_seq_ >= capacity_)
         return arrival::refused;
 
-    waiting_[seq] = {packet.header.tick, {packet.video.begin(), packet.video.end()}, packet.is_end()};
+    waiting_[seq] = {packet.header.tick,
+                     {packet.video.begin(), packet.video.end()},
+                     {packet.samples.begin(), packet.samples.end()},
+                     packet.is_end()};
     received_[seq % HISTORY_BITS] = seq;
     last_seq_ = std::max(last_seq_, seq);
     last_tick_ = std::max(last_tick_, packet.header.tick);
@@ -44,6 +47,7 @@ client_reserve::arrival client_reserve::receive(const data_view &packet)
 
 bool client_reserve::play_tick(bitmap &screen)
 {
+    sound_.clear();
     if (ended_)
         return false;
 
@@ -66,7 +70,9 @@ bool client_reserve::play_tick(bitmap &screen)
     ++tick_;
     while (!waiting_.empty() && waiting_.begin()->second.tick <= tick_)
     {
-        const auto &[seq, packet] = *waiting_.begin();
+        auto &[seq, packet] = *waiting_.begin();
+        if (packet.tick == tick_ && !packet.sound.empty())
+            sound_ = std::move(packet.sound);
         apply_delta(screen, packet.video);
         ended_ |= packet.end;
         next_seq_ = seq + 1;

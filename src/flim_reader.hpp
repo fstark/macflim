@@ -37,6 +37,8 @@ struct movie_frame
     size_t tick = 0;         //  Tick at which the frame is drawn
     size_t video_offset = 0; //  Offset of the video data (codec header) in the movie component
     size_t video_size = 0;   //  Size of the video data
+    size_t sound_offset = 0; //  Offset of the samples in the movie component, after the header for the sound driver
+    size_t sound_size = 0;   //  Number of samples. 0 without sound
 };
 
 /// Frames of a flim, from its toc and movie components. Throws if they don't match

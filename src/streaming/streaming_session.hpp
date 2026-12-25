@@ -40,7 +40,7 @@ struct session_stats
 
 struct session_config
 {
-    size_t max_byterate = 0; // Video bytes per tick
+    size_t max_byterate = 0; // Bytes of sound and video per tick, on average
     uint32_t delay = 30;     // Ticks that the client has in reserve
     uint16_t session = 0;
 };
@@ -73,7 +73,9 @@ class streaming_session
     void process_pending_feedback(double now);
     void send_again(double now);
     void send_tick(double now);
-    void send(uint32_t tick, std::vector<uint8_t> video, double now);
+    void send(uint32_t tick, std::span<const uint8_t> samples, std::vector<uint8_t> video, double now);
+    /// The sound of next_tick_. Empty if there is none
+    [[nodiscard]] std::span<const uint8_t> tick_sound() const;
 
     /// The tick that the client is playing now, as far as we know
     [[nodiscard]] double client_tick(double now) const;
@@ -91,13 +93,15 @@ class streaming_session
     //  The image to show, from tick next_tick_ to image_end_ (excluded)
     std::optional<timed_image> image_;
     uint32_t next_tick_ = 1;
+    uint32_t image_start_ = 1;
     uint32_t image_end_ = 1;
-    size_t image_bytes_ = 0; // that we can still send for it
+    size_t image_bytes_ = 0; // of video that we can still send for it
     uint32_t end_tick_ = 0;  // 0 until we sent the end
 
     //  What the client said last
     feedback_packet feedback_;
     double feedback_at_ = 0;
+    double newest_received_ = -1000; // When we sent the latest packet that the client has
     bool client_moves_ = false;
 
     double last_step_ = 0;

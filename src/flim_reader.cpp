@@ -69,6 +69,12 @@ std::vector<movie_frame> index_movie(const flim &fl)
         size_t sound_size = read2(p);
         if (sound_size < 2 || p + sound_size > end) //  The size counts its own 2 bytes, then comes the video's
             throw flim_error(std::format("Sound of frame {} is outside the frame", frames.size()));
+        constexpr size_t sound_header = 8; //  With the size
+        if (sound_size > sound_header)
+        {
+            f.sound_offset = p + sound_header - 2 - movie->data();
+            f.sound_size = sound_size - sound_header;
+        }
         p += sound_size - 2;
         size_t video_field = read2(p);
         f.video_offset = p - movie->data();

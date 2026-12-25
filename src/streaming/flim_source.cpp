@@ -33,7 +33,8 @@ frame_source make_flim_source(std::string_view path)
             return std::nullopt;
         const auto &frame = state->frames[state->next++];
         draw_frame(state->screen, state->fl, frame);
-        return timed_image{state->screen, frame.ticks};
+        const auto *samples = state->fl.find_component_data(component_type::movie)->data() + frame.sound_offset;
+        return timed_image{state->screen, frame.ticks, {samples, samples + frame.sound_size}};
     };
 }
 

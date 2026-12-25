@@ -126,6 +126,86 @@ TEST_CASE("streaming_session — fills the reserve, then waits for the client")
     CHECK(t.last_tick() <= 50); // It went on playing since
 }
 
+TEST_CASE("streaming_session — each tick has its sound, and quiet images leave their bytes to the next ones")
+{
+    auto tp = std::make_unique<loopback_transport>();
+    auto *link = tp.get();
+    //  Black for 10 ticks, then a lot to draw
+    frame_source source = [n = 0]() mutable -> std::optional<timed_image>
+    {
+        bitmap image(W, H);
+        image.fill(0xFF);
+        if (n++ >= 5)
+            image.randomize(1);
+        std::vector<uint8_t> sound(2 * TICK_SAMPLES, static_cast<uint8_t>(2 * n - 1));
+        std::fill(sound.begin() + TICK_SAMPLES, sound.end(), static_cast<uint8_t>(2 * n));
+        return timed_image{image, 2, sound};
+    };
+    streaming_session session(source, {make_codec("z32", W, H)}, {.max_byterate = 1456, .delay = 30, .session = 9},
+                              std::move(tp), W, H);
+    feedback_packet fb;
+    fb.session = 9;
+    fb.room = 200;
+    link->feedbacks.push_back(fb);
+    for (int now = 0; now < 60; ++now)
+        (void)session.step(now);
+
+    std::vector<size_t> packets(31);
+    size_t bytes = 0;
+    for (const auto &packet : link->sent)
+    {
+        CHECK(packet.size() <= MAX_PACKET_SIZE);
+        const auto view = parse_data(packet.data(), packet.size());
+        REQUIRE(view.has_value());
+        REQUIRE(view->header.tick <= 30);
+        bytes += packet.size() - DATA_HEADER_SIZE;
+        //  Only the first packet of a tick has its sound
+        if (packets[view->header.tick]++ == 0)
+        {
+            REQUIRE(view->samples.size() == TICK_SAMPLES);
+            CHECK(view->samples[0] == view->header.tick);
+            CHECK(view->samples[TICK_SAMPLES - 1] == view->header.tick);
+        }
+        else
+            CHECK(view->samples.empty());
+    }
+    CHECK(packets[10] == 1);
+    CHECK(packets[11] > 1);
+    CHECK(packets[30] == 1);
+    CHECK(bytes <= 30 * 1456);
+}
+
+TEST_CASE("streaming_session — a lost packet is sent again at once, but a slow client doesn't get more")
+{
+    test_session t(1000, 1);
+    t.say(0, 0);
+    double now = 0;
+    for (; now < 25; ++now)
+        (void)t.session->step(now);
+    const auto sent = t.session->stats().packets_sent;
+    REQUIRE(sent > 20);
+
+    //  It has the first 10 packets, and nothing newer: it may still be reading them
+    t.say(0, 10);
+    (void)t.session->step(now);
+    CHECK(t.session->stats().packets_resent == 0);
+
+    //  It has the latest one, but not the 15th
+    t.say(0, sent, {15});
+    (void)t.session->step(now + 1);
+    CHECK(t.session->stats().packets_resent == 1);
+
+    //  No other news: the one we have just sent needs time
+    t.say(0, sent, {15});
+    (void)t.session->step(now + 2);
+    CHECK(t.session->stats().packets_resent == 1);
+
+    //  After half a second, it is lost too
+    t.say(0, sent, {15});
+    (void)t.session->step(now + 40);
+    CHECK(t.session->stats().packets_resent == 2);
+}
+
 TEST_CASE("streaming_session — a packet is never too big, even when the codec exceeds its budget")
 {
     //  z32 updates the black strips first, then the half black ones between them. Each of those also fills

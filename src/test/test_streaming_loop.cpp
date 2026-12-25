@@ -98,10 +98,20 @@ struct result
     size_t pauses = 0;
     bool same_screen = false; // The server knows what is on the client's screen
     size_t wrong_ticks = 0;   // Ticks when the client didn't show the right image
+    size_t silent_ticks = 0;  // Ticks without their sound
     uint32_t ticks_played = 0;
     double time = 0;
     size_t capacity_used = 0;
 };
+
+/// Different samples for each tick of the flim, counted from 0
+std::vector<uint8_t> sound_of(size_t tick, size_t ticks = 1)
+{
+    std::vector<uint8_t> samples(ticks * TICK_SAMPLES);
+    for (size_t i = 0; i < samples.size(); ++i)
+        samples[i] = static_cast<uint8_t>((tick + i / TICK_SAMPLES) * 7 + i % TICK_SAMPLES);
+    return samples;
+}
 
 /// Plays images that change every `ticks` ticks. client_speed: ticks of the client for one of the server
 result play(size_t count, size_t ticks, const network_config &network, double client_speed = 1, uint32_t delay = 30,
@@ -122,7 +132,8 @@ result play(size_t count, size_t ticks, const network_config &network, double cl
     {
         if (next == images.size())
             return std::nullopt;
-        return timed_image{images[next++], ticks};
+        const auto image = next++;
+        return timed_image{images[image], ticks, sound_of(image * ticks, ticks)};
     };
 
     streaming_session session(source, {make_codec("z32", W, H)}, {.max_byterate = 1400, .delay = delay, .session = 5},
@@ -143,7 +154,15 @@ result play(size_t count, size_t ticks, const network_config &network, double cl
         }
         for (; client_time < w.now * client_speed; ++client_time)
             if (client.play_tick(screen) && !client.ended())
+            {
                 r.wrong_ticks += !(screen == images[(client.tick() - 1) / ticks]);
+                if (client.sound().empty())
+                    ++r.silent_ticks;
+                else
+                    CHECK(client.sound() == sound_of(client.tick() - 1));
+            }
+            else
+                CHECK(client.sound().empty());
         if (w.now >= next_feedback)
         {
             w.to_server.send(client.make_feedback(), w.now);
@@ -170,6 +189,7 @@ TEST_CASE("streaming loop: a good network")
         CHECK(r.state == streaming_session::state::finished);
         CHECK(r.ticks_played == 601);
         CHECK(r.wrong_ticks == 0);
+        CHECK(r.silent_ticks == 0);
         CHECK(r.pauses == 0);
         CHECK(r.stats.packets_resent == 0);
         CHECK(r.same_screen);
@@ -204,6 +224,7 @@ TEST_CASE("streaming loop: packets lost on the way are sent again before anybody
     r = play(600, 1, {.loss = 0.05, .delay = 1}, 1, 60, 128);
     CHECK(r.stats.packets_lost == 0);
     CHECK(r.wrong_ticks == 0);
+    CHECK(r.silent_ticks == 0);
 }
 
 TEST_CASE("streaming loop: the server always knows the client's screen")

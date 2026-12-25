@@ -1,6 +1,6 @@
 # Streaming: sound and delay
 
-How streaming works, and the plan for the next steps. The first step is done: see "Steps".
+How streaming works, and the plan for the next steps. The first step is done, and the sound on the Plus: see "Steps".
 
 At first, the Mac drew each frame as soon as it arrived. This worked, but it left no room for anything to go wrong: a late packet was a late picture, and a late sound would have been a click.
 
@@ -78,9 +78,9 @@ Each tick has at least one packet, even if the picture doesn't change, so the Ma
 
 A tick can have several packets. Each one can be drawn alone, so losing one only loses a part of the picture. **This is also how `se30` flims will work**: an image too big for one packet is sent as several.
 
-With sound, a packet has 1080 bytes left for the picture, against 1460 today. When an image needs more, a second packet can leave a little earlier, during a quiet moment. That is another use of the reserve.
+With sound, a packet has 1080 bytes left for the picture, against 1456 without. What a quiet image doesn't use is left to the next ones, so an image that needs more gets a second packet. The byte rate counts both the sound and the picture.
 
-**From the Mac**, every 6 ticks, and at once when a packet is missing:
+**From the Mac**, every 6 ticks:
 
 | Bytes | |
 |---|---|
@@ -93,13 +93,17 @@ With sound, a packet has 1080 bytes left for the picture, against 1460 today. Wh
 
 **One rule keeps both sides in agreement:** a packet that arrives after its tick has started is ignored, for ever. So a missing packet whose tick is still to come can be sent again, and one whose tick has passed is lost. The server can tell which from the feedback alone, and knows exactly what is on the screen.
 
+**Lost, or late?** A packet is lost if one sent 3 ticks later has arrived. If nothing newer has arrived, the Mac may only be busy: the server waits for half a second before it sends anything again. The first version didn't make the difference. On a Plus, two busy seconds of a flim were enough: it sent everything twice, and the Plus never recovered.
+
 The `invert` codec isn't used: losing one such packet would leave the whole screen inverted.
 
 ## On the Mac
 
-**The main loop only receives.** It puts packets in the queue and sends feedback.
+**The main loop receives, and draws.** It puts packets in the queue, sends feedback, and draws the packets of the current tick.
 
-**An interrupt plays**, once per tick: it copies the sound, then draws. This is how MacFlim already works, with its reads from the disk replaced by packets from the network. So we can reuse its playback code, for the Plus and for the other Macs, whose sound driver asks for more when it is ready.
+**An interrupt plays the sound**, once per tick, and counts the ticks. In the first version it also drew. This was too much for a Plus: with a network interrupt on top, it sometimes missed a tick.
+
+**On a Plus**, the hardware reads the 370 samples of a tick one by one, from the start of each screen. A network interrupt often delays ours by 1 ms or more, and the start of the sound was then the one of the tick before: 975 ticks of 3600. So the main loop writes the start of the next tick in advance, once the hardware has read that part of the buffer. The interrupt only writes the rest, and can be 4 to 8 ms late.
 
 It also answers the question of giving time to the system. While playing, nobody needs it: MacTCP works with interrupts too. TeleFlim already plays without giving any.
 
@@ -123,21 +127,22 @@ It also answers the question of giving time to the system. While playing, nobody
 
 **So we copy each packet once, when it arrives.** The sound driver and the decoders then read it in place. The player only sees a list of packets, so we can try four ports again on a real Plus.
 
-**Cost on a Plus.** TeleFlim uses 57% of the processor today. Copying the sound takes 4%, receiving it about 2%, and copying the packets up to 8%, so I expect about 70%.
+**Cost on a Plus**, in the emulator, for one minute of a `plus` flim with sound: about 80% of the processor, for 70 packets and 56 KB per second. Each packet costs about as much as 1.4 KB of data, whatever its size. The Plus asks for 1200 bytes per tick: with 1456, it couldn't follow the busiest seconds (98 packets, 85 KB).
 
 ## Steps
 
 | | | What you'd see |
 |---|---|---|
 | 1 | **Done.** New packets, the reserve, drawing at each tick | The same flim, steadier |
-| 2 | Sound, on the Plus then the Mac II | A music video |
-| 3 | Sending again: works, but only once or twice in half a second. Ask at once when a packet is missing. Lower the byte rate less: with 5% of losses, all repaired, it fell from 1456 to 280 in a minute | Hold a key to lose packets: nothing happens |
+| 2 | Sound. **Done on the Plus**, then the Mac II | A music video |
+| 3 | Sending again: works, 3 or 4 times in half a second. Lower the byte rate less: with 5% of losses, all repaired, it fell from 1456 to 280 in a minute | Hold a key to lose packets: nothing happens |
 | 4 | Several packets per tick: works for images that last several ticks. Allow more than one packet per tick on average | Better `se30` flims |
-| 5 | Urgent repairs, a delay that adapts | A long delay, without its bad side |
+| 5 | Fewer packets: put the sound of several quiet ticks in one. It would save about 10% of a Plus | Nothing, but real Macs need it more |
+| 6 | Urgent repairs, a delay that adapts | A long delay, without its bad side |
 
 ## To check early
 
-- **The sound on a Plus** must be copied right after the screen starts a new frame. A network interrupt at that moment would delay it, and make a click. maxivmac can record the sound, so we can compare it with the flim, sample by sample.
+- **Interrupts blocked by a real network card.** We need ours at every tick. The floppy driver switches interrupts off while it reads, and the driver of a network card could do the same. The emulator can't tell. On a Plus, the last screen of TeleFlim shows the longest time between two ticks, and how many were more than 8 ms late. If a tick is missed, the hardware plays the sound of the one before again.
 - **Real Ethernet cards**, above all on a Plus, where they use the SCSI port. They will be slower than in the emulator.
 
 ## Decisions

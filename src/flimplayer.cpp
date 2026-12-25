@@ -155,6 +155,51 @@ hello_ack_packet connect(udp_client &client)
     throw std::runtime_error("No answer from the server");
 }
 
+/// Plays the sound, one tick at a time. Does nothing if this computer can't
+class sound_output
+{
+  public:
+    sound_output()
+    {
+        SDL_AudioSpec spec{};
+        spec.freq = TICKS_PER_SECOND * TICK_SAMPLES;
+        spec.format = AUDIO_U8;
+        spec.channels = 1;
+        spec.samples = 512;
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0)
+            device_ = SDL_OpenAudioDevice(nullptr, 0, &spec, nullptr, 0);
+        if (device_ == 0)
+            std::cerr << std::format("No sound: {}\n", SDL_GetError());
+        else
+            SDL_PauseAudioDevice(device_, 0);
+    }
+    ~sound_output()
+    {
+        if (device_ != 0)
+            SDL_CloseAudioDevice(device_);
+    }
+    sound_output(const sound_output &) = delete;
+    sound_output &operator=(const sound_output &) = delete;
+
+    void play(const std::vector<uint8_t> &samples)
+    {
+        if (device_ == 0)
+            return;
+        const std::vector<uint8_t> silence(TICK_SAMPLES, 128);
+        const size_t queued = SDL_GetQueuedAudioSize(device_) / TICK_SAMPLES;
+        //  Our clock and the one of the sound card differ: keep between 1 and 8 ticks waiting
+        if (queued >= 8)
+            return;
+        for (int i = 0; queued == 0 && i < 3; ++i)
+            SDL_QueueAudio(device_, silence.data(), TICK_SAMPLES);
+        SDL_QueueAudio(device_, samples.empty() ? silence.data() : samples.data(), TICK_SAMPLES);
+    }
+
+  private:
+    static constexpr int TICKS_PER_SECOND = 60;
+    SDL_AudioDeviceID device_ = 0;
+};
+
 int stream_flim(std::string_view url, bool no_sync)
 {
     auto addr = parse_macflim_url(url);
@@ -170,6 +215,7 @@ int stream_flim(std::string_view url, bool no_sync)
     screen.fill(0xFF);
     sdl_display display(ack.width, ack.height, 2, std::format("flimplayer — {}:{}", addr.host, addr.port), !no_sync);
     display.update_screen(screen);
+    sound_output sound;
 
     client_reserve reserve(ack.session, ack.delay, CAPACITY);
     size_t received = 0, dropped = 0, late = 0;
@@ -201,7 +247,10 @@ int stream_flim(std::string_view url, bool no_sync)
         const auto now = std::chrono::steady_clock::now();
         bool advanced = false;
         for (; next_tick <= now; next_tick += tick)
+        {
             advanced |= reserve.play_tick(screen);
+            sound.play(reserve.sound());
+        }
         if (advanced)
             display.update_screen(screen);
 

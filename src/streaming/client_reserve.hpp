@@ -36,6 +36,12 @@ class client_reserve
     /// To call 60 times per second. Draws what has to be. Returns true if the flim advanced
     bool play_tick(bitmap &screen);
 
+    /// The samples to play during this tick. Empty for silence
+    [[nodiscard]] const std::vector<uint8_t> &sound() const
+    {
+        return sound_;
+    }
+
     /// To send to the server several times per second
     [[nodiscard]] feedback_packet make_feedback() const;
 
@@ -64,6 +70,7 @@ class client_reserve
     {
         uint32_t tick;
         std::vector<uint8_t> video;
+        std::vector<uint8_t> sound;
         bool end;
     };
 
@@ -77,6 +84,7 @@ class client_reserve
     uint32_t last_seq_ = 0;
     uint32_t last_tick_ = 0; // Latest tick for which we got something
     uint32_t tick_ = 0;
+    std::vector<uint8_t> sound_;
     bool playing_ = false;
     bool ended_ = false;
     bool end_known_ = false;

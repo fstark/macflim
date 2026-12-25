@@ -2,14 +2,15 @@
 	TeleFlim: plays the flim that flimstreamer sends.
 
 	It says hello to the server, then keeps half a second of packets in
-	reserve. The main loop only receives: an interrupt plays what has to be,
-	60 times per second. We are the clock: we tell the server which tick we
+	reserve. An interrupt counts the ticks and plays the sound, 60 times per
+	second. The main loop receives, and draws the packets of the tick.
+	We are the clock: we tell the server which tick we
 	play and which packets we got, and it stays ahead of us.
 
 	See docs/STREAMING-SOUND.md, and src/streaming/client_reserve.cpp for the
 	same thing with its tests.
 
-	No sound yet. Click to stop.
+	Sound: only on the Macs that work like a Plus, for now. Click to stop.
 */
 
 #pragma options(!mc68020)			/* to run on a Plus too */
@@ -23,7 +24,10 @@
 #define kPort 5004
 
 #define kPacketSize 1472			/* the largest one */
-#define kMaxVideo 1456				/* bytes per tick: fills a packet */
+#define kByterate 1456				/* sound and video, per tick, on average: fills a packet */
+#define kPlusByterate 1200			/* a Plus can't receive much more, with the sound to play */
+#define kSamples 370				/* of sound per tick */
+#define kSoundHeader 6				/* for the sound driver, before them */
 #define kSlots 64					/* packets that we can keep. A power of 2 */
 #define kDelay 30					/* ticks in reserve before we start */
 #define kBuffer 65536L				/* for the packets MacTCP received */
@@ -105,13 +109,15 @@ static unsigned long got[256];		/* numbers of the packets received, by their low
 
 	/* Changed by the interrupt */
 static volatile unsigned long tick;		/* being played, from 1 */
-static volatile unsigned long nextSeq = 1;	/* everything before was played, or is lost */
-static volatile Boolean playing, ended, endKnown;
+static volatile Boolean playing;
 static volatile long quiet;				/* ticks since the last packet */
-static long pauses, badVideo;
+static long pauses, badVideo, lateImages;
 
 	/* Changed by the main loop, with interrupts off */
 static volatile unsigned long lastSeq, lastTick;	/* the latest that we have */
+static volatile unsigned long nextSeq = 1;	/* everything before was drawn, or is lost */
+static volatile Boolean endKnown;
+static Boolean ended;
 
 	/* The VBL task finds our globals with the A5 in front of it */
 static struct { long myA5; VBLTask vbl; } task;
@@ -295,6 +301,118 @@ static Boolean PrepareScreen( short width, short height )
 	return CreateOffsetTable( &ccb.offsets32, ccb.baseAddr, width, height, screen.rowBytes*8 );
 }
 
+/* ------------------------------------------------------------ Sound */
+
+	/*
+		Up to the SE, the hardware reads one sample per line of the screen, in
+		the high byte of each word of a buffer. It starts with the screen.
+
+		We are often late to fill the buffer at that moment, as the network
+		interrupts us. So the main loop prepares the start of the next tick, in
+		two parts, once the hardware has read that part of the buffer. The
+		interrupt then only has to write the rest, and has 4 to 8 ms for it.
+	*/
+
+#define VIA(n) (*(volatile unsigned char *)(0xEFE1FEL + (n)*512L))
+#define kVIABufferB 0				/* bit 7 is 0 when the sound is on */
+#define kVIATimerLow 4				/* timer 1 belongs to the sound driver, which sleeps */
+#define kVIATimerHigh 5				/* decreases every 7.3 lines of the screen */
+#define kVIAInterrupts 14
+#define kVIATimerBit 0x40
+
+	/* What we prepare: 6 times 16 samples after 116 lines, 11 times after 204 lines */
+#define kPart1 6
+#define kPastPart1 16
+#define kPart2 11
+#define kPastPart2 28
+
+static Boolean directSound;
+static Boolean silent;				/* the buffer has only silence */
+static short silence[kSamples/2];	/* short: the address must be even */
+static volatile unsigned long prepared;		/* tick whose start is in the buffer */
+static volatile short preparedCount;		/* times 16 samples */
+static unsigned char timerInterrupt;
+	/* Real network cards may block our interrupt for long: we have to know.
+	   Times are in units of the timer: a tick is 51 of them, 16.6 ms */
+static short longest;
+static long veryLate;
+#define kVeryLate 76
+
+static Boolean HasDirectSound()
+{
+	SysEnvRec env, *e = &env;
+	short error;
+	asm { movea.l e, a0
+	      moveq #1, d0
+	      dc.w 0xA090				/* SysEnvirons */
+	      move.w d0, error }
+	if (error) return FALSE;
+	return env.machineType >= env512KE && env.machineType <= envSE;
+}
+
+	/* The other byte drives the floppy speed on some Macs: movep leaves it alone.
+	   Copies 16 samples, count times, from the one at position first */
+static void CopySamples( Ptr source, short first, short count )
+{
+	Ptr buffer = *(Ptr *)0x266 + first*2;	/* SoundBase */
+	source += first;
+	asm
+	{
+		movea.l	source, a0
+		movea.l	buffer, a1
+		move.w	count, d1
+		subq.w	#1, d1
+@loop:
+		move.l	(a0)+, d0
+		movep.l	d0, 0(a1)
+		move.l	(a0)+, d0
+		movep.l	d0, 8(a1)
+		move.l	(a0)+, d0
+		movep.l	d0, 16(a1)
+		move.l	(a0)+, d0
+		movep.l	d0, 24(a1)
+		lea		32(a1), a1
+		dbra	d1, @loop
+	}
+}
+
+	/* The samples of a tick, from 16 times first */
+static void CopySound( Ptr source, short first )
+{
+	Ptr buffer = *(Ptr *)0x266;
+	CopySamples( source, first*16, 23 - first );
+	buffer[368*2] = source[368];
+	buffer[369*2] = source[369];
+}
+
+	/* The hardware plays the buffer again and again, until we change it */
+static void Silence()
+{
+	if (!directSound || silent) return;
+	CopySound( (Ptr)silence, 0 );
+	silent = TRUE;
+}
+
+static void StartSound()
+{
+	short i;
+	if (!directSound) return;
+	for (i = 0; i < kSamples/2; i++) silence[i] = 0x8080;
+	silent = FALSE;
+	Silence();
+	timerInterrupt = VIA( kVIAInterrupts ) & kVIATimerBit;
+	VIA( kVIAInterrupts ) = kVIATimerBit;	/* off */
+	VIA( kVIABufferB ) &= 0x7F;
+}
+
+static void StopSound()
+{
+	if (!directSound) return;
+	Silence();
+	VIA( kVIABufferB ) |= 0x80;
+	if (timerInterrupt) VIA( kVIAInterrupts ) = 0x80 | kVIATimerBit;
+}
+
 /* ------------------------------------------------------------ Playing */
 
 static void DrawPacket( Packet *p, short size )
@@ -309,35 +427,103 @@ static void DrawPacket( Packet *p, short size )
 	(procs[codec])( video + 4, &ccb );
 }
 
-	/* The interrupt: 60 times per second */
-static void PlayTick()
+	/* The samples of a tick. 0 without sound, or if we don't have them */
+static Ptr FindSound( unsigned long when )
 {
 	unsigned long s;
-
-	quiet++;
-	if (ended) return;
-	if (!playing)
-	{
-		if (lastSeq < nextSeq) return;
-		if (lastTick < tick + delay && lastSeq + 1 - nextSeq < kSlots && !endKnown && quiet <= kQuiet) return;
-		playing = TRUE;
-	}
-	if (lastSeq < nextSeq)
-	{
-		playing = FALSE;			/* pause, until the reserve is full again */
-		pauses++;
-		return;
-	}
-	tick++;
 	for (s = nextSeq; s <= lastSeq; s++)
 	{
 		Slot *slot = &slots[(short)s & kSlots-1];
 		if (!slot->full) continue;
-		if (slot->p->tick > tick) break;
+		if (slot->p->tick > when) break;
+		if (slot->p->tick == when && slot->p->soundSize) return slot->p->data + kSoundHeader;
+	}
+	return 0L;
+}
+
+	/* How much of the next tick we should have prepared, times 16 samples */
+static short PreparedGoal()
+{
+	short elapsed = 0xFF - VIA( kVIATimerHigh );
+	return elapsed >= kPastPart2 ? kPart2 : elapsed >= kPastPart1 ? kPart1 : 0;
+}
+
+	/* From the main loop, all the time. When it is the moment, writes the start of the next tick */
+static void PrepareSound()
+{
+	short level, goal, done;
+	Ptr sound;
+	if (!directSound || !playing || (prepared > tick && preparedCount == kPart2) || !PreparedGoal()) return;
+
+		/* Not during our interrupt. The network can still interrupt us */
+	asm { dc.w 0x40C0				/* move sr,d0 */
+	      move.w d0, level
+	      dc.w 0x007C, 0x0100 }		/* ori #$0100,sr */
+	goal = PreparedGoal();
+	done = prepared > tick ? preparedCount : 0;
+	if (goal > done && (sound = FindSound( tick + 1 )))
+	{
+		CopySamples( sound, done*16, goal - done );
+		prepared = tick + 1;
+		preparedCount = goal;
+		silent = FALSE;
+	}
+	asm { move.w level, d0
+	      dc.w 0x46C0 }				/* move d0,sr */
+}
+
+	/* The interrupt: 60 times per second */
+static void PlayTick()
+{
+	Ptr sound;
+
+	if (directSound)
+	{
+		short elapsed = 0xFF - VIA( kVIATimerHigh );
+		if (tick && elapsed > longest) longest = elapsed;
+		if (tick && elapsed >= kVeryLate) veryLate++;
+		VIA( kVIATimerLow ) = 0xFF;
+		VIA( kVIATimerHigh ) = 0xFF;	/* starts it */
+	}
+	quiet++;
+	if (lastTick <= tick)			/* nothing left */
+	{
+		Silence();
+		if (playing && !endKnown) pauses++;
+		playing = FALSE;			/* until the reserve is full again */
+		return;
+	}
+	if (!playing)
+	{
+		if (lastTick < tick + delay && lastSeq + 1 - nextSeq < kSlots && !endKnown && quiet <= kQuiet) return;
+		playing = TRUE;
+	}
+	tick++;
+	if (!directSound) return;
+	if (sound = FindSound( tick ))
+	{
+		CopySound( sound, prepared == tick ? preparedCount : 0 );
+		silent = FALSE;
+	}
+	else Silence();					/* none, or its packet is lost */
+}
+
+	/* From the main loop: draws one packet of this tick. FALSE if there is none left */
+static Boolean DrawNext()
+{
+	unsigned long s, now = tick;
+	for (s = nextSeq; s <= lastSeq; s++)
+	{
+		Slot *slot = &slots[(short)s & kSlots-1];
+		if (!slot->full) continue;
+		if (slot->p->tick > now) return FALSE;
+		if (slot->p->tick < now) lateImages++;
 		DrawPacket( slot->p, slot->size );
 		slot->full = FALSE;
 		nextSeq = s + 1;
+		return TRUE;
 	}
+	return FALSE;
 }
 
 static pascal void DoVBL()
@@ -366,7 +552,7 @@ static void Keep( Packet *p, short size )
 	short level, kept = FALSE;
 
 	if (p->session != session || size > kPacketSize || p->seq == 0
-		|| (p->soundSize != 0 && p->soundSize != 376) || size < kPacketHeader + p->soundSize) { refused++; return; }
+		|| (p->soundSize != 0 && p->soundSize != kSoundHeader + kSamples) || size < kPacketHeader + p->soundSize) { refused++; return; }
 	received++;
 	bytes += size;
 	if (got[(short)p->seq & 255] == p->seq) return;		/* we have it already */
@@ -425,7 +611,7 @@ static void SendHello()
 	hello.version = kVersion;
 	hello.width = 512;
 	hello.height = 342;
-	hello.byterate = kMaxVideo;
+	hello.byterate = directSound ? kPlusByterate : kByterate;
 	hello.codecCount = 2;			/* not kInvert: losing one would leave the whole screen inverted */
 	hello.codecs[0] = kZ32;
 	hello.codecs[1] = kCopy;
@@ -459,6 +645,9 @@ static void Play()
 
 		if (playing && !startTicks) { startTicks = now; idle = 0; }
 
+		PrepareSound();
+		if (DrawNext()) continue;
+
 		pb = &reads[i];
 		if (pb->ioResult > 0 || returns[i].ioResult > 0) { idle++; continue; }
 
@@ -485,7 +674,8 @@ static void Play()
 				next = 0;			/* tell the server how much room we have */
 				HideCursor();
 				PaintRect( &window->portRect );
-				if (StartPlaying()) return;
+				StartSound();
+				if (StartPlaying()) { StopSound(); return; }
 			}
 
 			UDPPrepare( &returns[i], kUDPBfrReturn );
@@ -498,6 +688,7 @@ static void Play()
 
 	stopTicks = TickCount();
 	VRemove( (QElemPtr)&task.vbl );
+	StopSound();
 		/* So that the server knows we are done */
 	for (i = 0; i < 3; i++) SendFeedback();
 	while (ended && TickCount() - stopTicks < kLastImage && !Button()) ;
@@ -511,7 +702,8 @@ static void Summary()
 	PaintRect( &window->portRect );
 	length = 0;
 	AddNumber( tick ); Add( "\p ticks played, " );
-	AddNumber( pauses ); Add( "\p pauses" );
+	AddNumber( pauses ); Add( "\p pauses, " );
+	AddNumber( lateImages ); Add( "\p late images" );
 	Say( text, -1 );
 	length = 0;
 	AddNumber( received ); Add( "\p packets, " );
@@ -523,6 +715,14 @@ static void Summary()
 	Add( "\pProcessor used: " );
 	AddNumber( 100 - idle*60/ticks*100/baseIdle ); Add( "\p%" );
 	Say( text, 1 );
+	if (directSound)
+	{
+		length = 0;
+		Add( "\pLongest time between two ticks: " );
+		AddNumber( longest*327L/1000 ); Add( "\p ms instead of 16, " );
+		AddNumber( veryLate ); Add( "\p very late" );
+		Say( text, 2 );
+	}
 	WaitClick();
 }
 
@@ -537,6 +737,8 @@ static void MeasureIdle()
 		long now = TickCount();
 		if (now >= next) SendHello();
 		if (Button()) break;
+		PrepareSound();
+		if (DrawNext()) continue;
 		if (reads[0].ioResult > 0 || returns[0].ioResult > 0) baseIdle++;
 		if (now - start >= 60) break;
 	}
@@ -567,6 +769,7 @@ main()
 
 		/* Takes 2 seconds on a Plus. Most flims have this size: don't let the server wait */
 	(void)PrepareScreen( 512, 342 );
+	directSound = HasDirectSound();
 	Say( "\pLooking for the server...", 0 );
 
 	if (OpenIPP())
