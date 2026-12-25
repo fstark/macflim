@@ -1,5 +1,7 @@
 # Streaming Architecture for MacFlim
 
+For what comes next (sound, delay, new packets), see [STREAMING-SOUND.md](STREAMING-SOUND.md).
+
 ## 1. Overview
 
 This document describes the architecture for real-time video streaming from a Linux host to a vintage Macintosh SE/30 over Ethernet/UDP. The Linux host encodes video on the fly and sends compressed frame deltas as individual UDP packets. The Mac client decodes and displays them, reporting back which frames it successfully displayed and which it missed. The server uses this feedback to maintain a pixel-perfect simulation of the client's screen, ensuring that every encoded delta is maximally efficient.
