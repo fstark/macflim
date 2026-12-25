@@ -26,7 +26,7 @@ DEFAULT = ["200:60", "500:60", "978:60", "978:120", "978:240", "978:480", "1400:
 def main():
     phases = [tuple(int(x) for x in p.split(":")) for p in sys.argv[1:] or DEFAULT]
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind(("127.0.0.1", PORT))
+    s.bind(("", PORT))  # from the emulator, or from a real Mac
     # The Mac says hello every 2 seconds. An emulator that is still running
     # faster than real time says it more often: wait until it has slowed down.
     s.settimeout(WAIT)

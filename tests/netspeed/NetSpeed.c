@@ -1,16 +1,16 @@
 /*
 	Counts the UDP packets this Mac can receive.
 
-	It has no window: it says hello to the server (net_speed.py), counts
-	what it receives in each phase of the test, sends its counts back and
-	quits. Time not spent on the network is counted too ("idle").
+	It says hello to the server (net_speed.py), counts what it receives in
+	each phase of the test, sends its counts back and quits. The results are
+	on the server. Time not spent on the network is counted too ("idle").
 */
 
 #pragma options(!mc68020)			/* to run on a Plus too */
 
 #include "MacUDP.h"
+#include "ServerAddress.h"
 
-#define kServer 0x0A000202L			/* 10.0.2.2: the host, seen from the emulator */
 #define kPort 47000
 #define kMagic 0x4E53				/* 'NS' */
 #define kPhases 24
@@ -40,11 +40,51 @@ static void UDPCallAsync( UDPParam *pb )
 	      dc.w 0xA404 }
 }
 
+static WindowPtr window;
+static Boolean quit, changed;		/* changed: the address of the server */
+
+static void DrawAt( StringPtr s, unsigned char *address, short line )
+{
+	MoveTo( 12, line*18 );
+	DrawString( s );
+	if (address) DrawString( address );
+}
+
+static void DrawWindow()
+{
+	static unsigned char own[kMaxAddress+1];
+	SetPort( window );
+	EraseRect( &window->portRect );
+	DrawAt( typing ? "\pAddress of the server: " : phase < 0 ? "\pLooking for the server at " : "\pTesting with ", serverText, 1 );
+	if (typing) DrawString( "\p_" );
+	DrawAt( typing ? "\pThen press Return" : "\pType another address if it isn't the right one", 0L, 2 );
+	AddressToText( OwnAddress( driver ), own );
+	DrawAt( "\pThis Mac is ", own, 4 );
+	DrawAt( "\pClick here to quit", 0L, 5 );
+}
+
 	/* Lets the other programs run: InterSLIP needs it to connect */
 static void ShareTime()
 {
 	EventRecord event;
-	WaitNextEvent( everyEvent, &event, 1, 0L );
+	if (!WaitNextEvent( everyEvent, &event, 1, 0L )) return;
+	if (event.what == updateEvt && (WindowPtr)event.message == window)
+	{
+		BeginUpdate( window );
+		DrawWindow();
+		EndUpdate( window );
+	}
+	if (event.what == mouseDown)
+	{
+		WindowPtr w;
+		if (FindWindow( event.where, &w ) == inContent && w == window) quit = TRUE;
+	}
+	if (event.what == keyDown && phase < 0)
+	{
+		ServerKey( event.message & charCodeMask );
+		DrawWindow();
+		changed = TRUE;
+	}
 }
 
 	/* Never waits inside MacTCP: before the first packet, the link may be down */
@@ -94,7 +134,7 @@ static void SendData( Ptr data, short length )
 	wds.ptr = data;
 	wds.end = 0;
 	UDPPrepare( &callPB, kUDPWrite );
-	callPB.u.send.host = kServer;
+	callPB.u.send.host = server;
 	callPB.u.send.port = kPort;
 	callPB.u.send.wds = (Ptr)&wds;
 	callPB.u.send.checkSum = 1;
@@ -111,6 +151,7 @@ static void StartReading( UDPParam *pb )
 main()
 {
 	long idle = 0, start, now, giveUp;
+	Rect r;
 	short i, next = 0;				/* reads end in the order they were made */
 	UDPParam *pb;
 	Header hello;
@@ -128,6 +169,11 @@ main()
 		ShareTime();				/* let the Finder finish starting */
 
 	if (OpenIPP()) { SysBeep( 1 ); return; }
+
+	LoadServer();
+	SetRect( &r, 60, 80, 450, 180 );
+	window = NewWindow( 0L, &r, "\pNetSpeed", TRUE, noGrowDocProc, (WindowPtr)-1L, FALSE, 0L );
+	DrawWindow();
 
 	UDPPrepare( &callPB, kUDPCreate );
 	callPB.u.create.len = kBuffer;
@@ -156,8 +202,9 @@ main()
 	idle = 0;
 
 	giveUp = TickCount() + 60 * 90L;
-	while (TickCount() < giveUp)
+	while (TickCount() < giveUp && !quit)
 	{
+		if (changed) { changed = FALSE; giveUp = TickCount() + 60 * 90L; }
 		pb = &reads[next];
 		if (pb->ioResult > 0 || returns[next].ioResult > 0)
 		{
@@ -192,7 +239,7 @@ main()
 			else if (h->magic == kMagic && h->phase == kBye)
 				break;
 		}
-		else if (phase < 0)
+		else if (phase < 0 && !typing)
 			SendData( (Ptr)&hello, sizeof(hello) );		/* nobody answers yet */
 
 		if (pb->u.receive.len && pb->ioResult == 0)

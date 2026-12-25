@@ -18,9 +18,9 @@
 #include <Retrace.h>
 
 #include "MacUDP.h"
+#include "ServerAddress.h"
 #include "Codec.c"					/* MacFlim's own decoders */
 
-#define kServer 0x0A000202L			/* 10.0.2.2: the host, seen from the emulator */
 #define kPort 5004
 
 #define kPacketSize 1472			/* the largest one */
@@ -148,12 +148,16 @@ static void UDPPrepare( UDPParam *pb, short code )
 	pb->stream = stream;
 }
 
-	/* Lets the other programs run. FALSE to stop */
+static char typed;					/* the key that stopped ShareTime, or 0 */
+
+	/* Lets the other programs run. FALSE for a click or a key */
 static Boolean ShareTime()
 {
 	EventRecord event;
+	typed = 0;
 	if (WaitNextEvent( everyEvent, &event, 1, 0L ))
 	{
+		if (event.what == keyDown && !(event.modifiers & cmdKey)) typed = event.message & charCodeMask;
 		if (event.what == mouseDown || event.what == keyDown) return FALSE;
 		if (event.what == updateEvt)
 		{
@@ -199,7 +203,7 @@ static void Send( Ptr data, short length )
 	wds[i].end = 0;
 	pb = &sends[i];
 	UDPPrepare( pb, kUDPWrite );
-	pb->u.send.host = kServer;
+	pb->u.send.host = server;
 	pb->u.send.port = kPort;
 	pb->u.send.wds = (Ptr)&wds[i];
 	pb->u.send.checkSum = 1;
@@ -272,6 +276,34 @@ static void AddNumber( long n )
 	if (n > 9) AddNumber( n/10 );
 	text[++length] = '0' + n%10;
 	text[0] = length;
+}
+
+	/* While we look for the server */
+static void ShowServer()
+{
+	static unsigned char own[kMaxAddress+1];
+	ip_addr address;
+	Rect r;
+
+	r = window->portRect;
+	r.top = r.bottom/2 - 20;
+	PaintRect( &r );
+	length = 0;
+	Add( typing ? "\pAddress of the server: " : "\pLooking for the server at " );
+	Add( serverText );
+	if (typing) Add( "\p_" );
+	Say( text, 0 );
+	Say( typing ? "\pThen press Return" : "\pType another address if it isn't the right one", 1 );
+	length = 0;
+	if (address = OwnAddress( driver ))
+	{
+		AddressToText( address, own );
+		Add( "\pThis Mac is " );
+		Add( own );
+	}
+	else Add( "\pThis Mac has no address: see the MacTCP control panel" );
+	Say( text, 3 );
+	Say( "\pClick to quit", 4 );
 }
 
 	/* In the middle of the screen. FALSE if it doesn't fit */
@@ -633,13 +665,19 @@ static void Play()
 
 		if (now >= next)
 		{
-			if (ready) SendFeedback(); else SendHello();
+			if (ready) SendFeedback(); else if (!typing) SendHello();
 			next = now + (ready ? kFeedbackEvery : kHelloEvery);
 		}
 
 		if (!ready)
 		{
-			if (!ShareTime()) return;
+			if (!ShareTime())
+			{
+				if (!typed) return;
+				ServerKey( typed );
+				ShowServer();
+				next = 0;
+			}
 		}
 		else if (Button() || ended || quiet > kSilence) break;
 
@@ -770,7 +808,7 @@ main()
 		/* Takes 2 seconds on a Plus. Most flims have this size: don't let the server wait */
 	(void)PrepareScreen( 512, 342 );
 	directSound = HasDirectSound();
-	Say( "\pLooking for the server...", 0 );
+	LoadServer();
 
 	if (OpenIPP())
 	{
@@ -791,6 +829,7 @@ main()
 		else
 		{
 			stream = callPB.stream;
+			ShowServer();
 			for (i = 0; i < kReads; i++) StartReading( &reads[i] );
 			MeasureIdle();
 			Play();
