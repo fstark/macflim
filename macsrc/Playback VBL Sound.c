@@ -30,7 +30,8 @@
 //	Static silence buffer (initialized once at startup)
 //	-------------------------------------------------------------------
 
-static unsigned char silenceBuffer[kTickSamples];
+	//	short, as CopyToSoundDMA needs an even address
+static short silenceBuffer[kTickSamples/2];
 
 //	-------------------------------------------------------------------
 //	The VBL task
@@ -48,18 +49,36 @@ typedef struct MyTaskElem
 static struct MyTaskElem taskElem;
 
 //	-------------------------------------------------------------------
-//	Copy audio to sound DMA buffer
-//	Write to high-order byte of each word (every other byte)
+//	Copy the kTickSamples (370) samples of a tick to the sound DMA buffer,
+//	in the high-order byte of each word. The other byte drives the floppy
+//	speed on some Macs: leave it alone.
+//	movep writes 4 bytes to every other address, which takes about 10
+//	cycles per sample, against 66 for a loop in C: 16% of a Plus (#85).
+//	source must be even
 //	-------------------------------------------------------------------
 
 static void CopyToSoundDMA( unsigned char *source )
 {
-	Ptr soundBase = *(Ptr *)0x266;		//	SoundBase low-memory global
-	int i;
-	
-	for (i = 0; i < kTickSamples; i++)
+	asm
 	{
-		soundBase[i * 2] = source[i];	//	Write to high-order byte only
+		movea.l	source,a0
+		movea.l	0x266,a1			;	SoundBase low-memory global
+		moveq	#22,d1				;	23 times 16 samples
+
+@loop:
+		move.l	(a0)+,d0
+		movep.l	d0,0(a1)
+		move.l	(a0)+,d0
+		movep.l	d0,8(a1)
+		move.l	(a0)+,d0
+		movep.l	d0,16(a1)
+		move.l	(a0)+,d0
+		movep.l	d0,24(a1)
+		lea		32(a1),a1
+		dbra	d1,@loop
+
+		move.w	(a0)+,d0			;	The last 2 samples
+		movep.w	d0,0(a1)
 	}
 }
 
@@ -89,21 +108,21 @@ static pascal void DoFrameWithSound()
 
 		case kRunSilence:
 			taskElem.gTask.vblCount = 1;
-			CopyToSoundDMA( silenceBuffer );
+			CopyToSoundDMA( (unsigned char *)silenceBuffer );
 			break;
 
 		case kRunPlay:
 			taskElem.gTask.vblCount = 1;
 			if (PlaybackGetFrame()!=kFrameReady)
 			{
-				CopyToSoundDMA( silenceBuffer );
+				CopyToSoundDMA( (unsigned char *)silenceBuffer );
 				break;
 			}
 			sound = PlaybackFrameSound();
 			if (sound && gPlaybackBlock->ticks==1)
 				CopyToSoundDMA( (unsigned char *)sound->waveBytes );
 			else
-				CopyToSoundDMA( silenceBuffer );
+				CopyToSoundDMA( (unsigned char *)silenceBuffer );
 			taskElem.gTask.vblCount = gPlaybackBlock->ticks;
 			ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
 			PlaybackNextFrame();
@@ -126,28 +145,22 @@ static pascal void DoFrameWithSound()
 static void Init( void )
 {
     OSErr theError;
-    Ptr soundBase;
     int i;
 
 	//	-------------------------------------------------------------------
 	//	Initialize static silence buffer
 	//	-------------------------------------------------------------------
 
-	for (i = 0; i < kTickSamples; i++)
+	for (i = 0; i < kTickSamples/2; i++)
 	{
-		silenceBuffer[i] = 128;		//	DC offset (silence)
+		silenceBuffer[i] = 0x8080;	//	DC offset (silence)
 	}
 	
 	//	-------------------------------------------------------------------
 	//	Fill sound DMA buffer with silence before enabling sound
 	//	-------------------------------------------------------------------
 	
-	soundBase = *(Ptr *)0x266;		//	SoundBase low-memory global
-	
-	for (i = 0; i < kTickSamples; i++)
-	{
-		soundBase[i * 2] = 128;		//	Write silence (DC offset) to high-order byte
-	}
+	CopyToSoundDMA( (unsigned char *)silenceBuffer );
 	
 	//	-------------------------------------------------------------------
 	//	Enable sound via VIA register

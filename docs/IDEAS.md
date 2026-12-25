@@ -69,13 +69,13 @@ A tick is 130,240 cycles at 7.83 MHz.
 
 | Work | Cycles per tick | Part of the tick |
 |---|---|---|
-| Copying the sound (`CopyToSoundDMA`) | 24,400, every tick | 19% |
+| Copying the sound (`CopyToSoundDMA`) | 3,800, every tick | 3% |
 | Drawing (`UnpackZ32_same`, `plus` profile) | 7,100 on average, 20,500 at most | 5%, 16% at most |
 | Reading the disk, up to about 1,880 bytes | not measured | probably most of the rest |
 
 On a Plus, the CPU moves every byte of a SCSI transfer itself, so the reads compete with the interrupts. In #47, choppy playback on a Plus came from the disk driver.
 
-The sound is the first thing to improve: #85.
+Copying the sound took 24,400 cycles (19%) before it used `movep` (#85). In an emulated Plus, which also counts the waits for memory, it went from 31,500 cycles to 4,900.
 
 ### Faster z32 on a 68000
 
@@ -118,7 +118,7 @@ These figures re-encode existing z32 data: an encoder that knows the format shou
 
 ### Smaller sound
 
-Sound is 40% of a `plus` flim. 4-bit ADPCM (IMA) halves it, with a signal-to-noise ratio of 23 dB on the test clip. Decoding is estimated at 15% of a Plus: about what #85 frees.
+Sound is 40% of a `plus` flim. 4-bit ADPCM (IMA) halves it, with a signal-to-noise ratio of 23 dB on the test clip. Decoding is estimated at 15% of a Plus: about what #85 freed.
 
 ---
 

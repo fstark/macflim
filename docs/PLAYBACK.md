@@ -283,11 +283,11 @@ struct Playback {
 
 **Mechanism**: Same VBL task as Mode 1, but with audio handled by direct writes to the hardware sound DMA buffer.
 
-**`CopyToSoundDMA()`**: Writes 370 audio bytes to the `SoundBase` low-memory global (address `0x266`). Each sample goes to the high-order byte of a 16-bit word in the DMA buffer:
+**`CopyToSoundDMA()`**: Writes 370 audio bytes to the `SoundBase` low-memory global (address `0x266`). Each sample goes to the high-order byte of a 16-bit word in the DMA buffer. The 68000 has an instruction for this, `movep`, which writes 4 bytes to every other address: the copy takes about 3% of a Plus, against 19% for a loop in C (#85).
 
-```c
-for (i = 0; i < 370; i++)
-    soundBase[i * 2] = source[i];  // high-order byte only
+```
+move.l   (a0)+,d0       ; 4 samples
+movep.l  d0,0(a1)       ; to every other byte
 ```
 
 **Constraint**: Requires single-tick frames (exactly 370 bytes of audio per frame). Multi-tick grouped frames cannot use this mode.
