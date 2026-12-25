@@ -146,10 +146,7 @@ class encoding_profile
     {
         return error_algorithm_;
     }
-    void set_error_algorithm(const std::string algo)
-    {
-        error_algorithm_ = algo;
-    }
+    void set_error_algorithm(const std::string &algo);
 
     [[nodiscard]] float error_bleed() const
     {

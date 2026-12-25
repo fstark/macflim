@@ -3,6 +3,7 @@
 
 #include "../doctest.h"
 
+#include "../errors.hpp"
 #include <cstring>
 #include <format>
 
@@ -1057,3 +1058,24 @@ TEST_CASE("cmdline: --version throws early_exit with message")
 }
 
 } // namespace macflim
+
+TEST_CASE("cmdline: refuses values that can't work")
+{
+    auto parse = [](std::string option, std::string value)
+    {
+        std::string program = "flimmaker", input = "input.mp4";
+        char *argv[] = {program.data(), input.data(), option.data(), value.data()};
+        return macflim::parse_arguments(4, argv);
+    };
+
+    for (const char *option : {"--fps", "--fps-ratio", "--byterate"})
+        for (const char *value : {"0", "-5"})
+        {
+            CAPTURE(option);
+            CAPTURE(value);
+            CHECK_THROWS_AS((void)parse(option, value), macflim::config_error);
+        }
+    CHECK_THROWS_AS((void)parse("--error-algorithm", "foo"), macflim::config_error);
+    CHECK_NOTHROW((void)parse("--fps", "23.976"));
+    CHECK_NOTHROW((void)parse("--fps-ratio", "2"));
+}

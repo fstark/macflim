@@ -11,6 +11,7 @@
 #include <cstring>
 #include <format>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 namespace macflim
@@ -32,6 +33,8 @@ template <typename T> void write1(T &out, uint32_t v)
 
 template <typename T> void write2(T &out, uint32_t v)
 {
+    if (v > 0xffff)
+        throw std::out_of_range(std::format("{} doesn't fit in the 16 bits it has in a flim", v));
     write1(out, v / 256);
     write1(out, v % 256);
 }

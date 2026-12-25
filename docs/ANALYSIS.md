@@ -12,7 +12,7 @@ Defects, simplifications and improvements found in the Mac player (`macsrc/`), t
 
 No Mac code was run for this analysis: every `macsrc/` item is [read] or [check].
 
-IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
+IDs (`M7`, `E5`, `S1`...) are only for reference in this file.
 
 ## Before you start
 
@@ -27,7 +27,7 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 | Order | Item | Why |
 |---|---|---|
-| 1 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
+| 1 | E5 black and white levels | Dots in blacks and whites, in every flim. |
 | 2 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
 
 ---
@@ -44,7 +44,7 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 **M8. 16-bit overflows on large or long flims [read].**
 
-- `Flim.c:136` and `:251`: the TOC is read as signed `short`. A frame over 32767 bytes gets a negative size. It needs a large screen and long grouped frames. See also E4: the encoder has its own limit at 65535.
+- `Flim.c:136` and `:251`: the TOC is read as signed `short`. A frame over 32767 bytes gets a negative size. `flimmaker` no longer makes such frames, but older flims of slow videos (2 images per second or less, with sound) have them.
 - `Flim.c:256` and `:83`: in network mode, `int l = frameCount` and `short blockCount` overflow after 32767 frames, about 9 minutes at 60 frames per second.
 
 **M9. The flim header is barely checked [read].** `Flim.c:190`: only a read of 0 bytes is an error. A negative `streamCount`, or one below 3, is accepted (`:208` checks only the maximum), and an info stream larger than the structure overflows it. A damaged file can crash the Mac.
@@ -104,14 +104,6 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 ### Medium
 
-**E3. Crashes on bad or unusual input [run].**
-
-- `--error-algorithm foo`: segmentation fault. `get_error_diffusion_by_name` returns nullptr and is dereferenced (`ditherer.hpp:51`, `flimencoder.cpp:154`).
-- A video above 60 frames per second (tested at 120): `assert(ticks > 0)` in `pass_encoder.cpp:50`. Two images can fall on the same tick: skip the first.
-- `--fps-ratio 0`: same assert. `--fps 0` and `--byterate 0` are not checked either [read].
-
-**E4. Frames above 65535 bytes give a corrupt flim, with exit code 0 [run].** The TOC entry (`flim.cpp:213`), the sound size and the video size (`frame.hpp:47`, `:54`) are 16 bits and never checked. Reproduced with a 640x480 noise video at 0.5 frames per second: the TOC no longer matches the frames. The case is extreme, but the player breaks earlier, at 32767 (M8). Fix: refuse in `write2`, or split long frames. The lines codec has the same limit on its byte offset, for screens above 64 KB [read].
-
 **E5. Black isn't black, and white isn't white [run].** `grayscale::set_luma` (`grayscale.hpp:70`) divides luma by 255, but videos normally store black as 16 and white as 235 (limited range). Black is read as 6% and white as 92%, and dithering turns that into dots. The gamma of the profiles (1.6) hides most of it in blacks and makes whites worse. Measured on plain black and white videos, in the centre of the screen:
 
 | Profile | White dots in black | Black dots in white |
@@ -136,10 +128,6 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 **E8. Sound reading [read].** `ffmpeg_reader.cpp:132`: scaling from minimum and maximum moves silence away from 128 when the sound isn't symmetrical, and divides by zero on constant sound. It is undefined with no data. Resampling takes the nearest sample without a low-pass filter, which adds aliasing (#44 asked about a filter). `swresample` would replace this code.
 
 **E9. mp4 preview sound [read].** `writer.cpp:172`: on `EAGAIN`, the rest of the samples is lost. The sound encoder isn't flushed at the end, so the last sounds are missing.
-
-**E10. No check when writing [read].** `flim.cpp:148` to `:156` never look at the result of `fwrite` or `fclose`. On a full disk, the flim is truncated and `flimmaker` reports success.
-
-**E11. `--pgm` pattern [run].** The README says `--pgm out-%06d.pgm`. The code writes with `std::vformat`, so this makes a single file literally named `out-%06d.pgm`. `{:06}` works for writing, but the deletion of old files still uses the `%` form. Choose one, preferably keeping `%d`.
 
 ### Low
 
@@ -291,7 +279,6 @@ These need a new player: older ones can't play them. With a fixed byte rate, the
 
 In a copy of `src/`, with GCC 14 on Apple Silicon. To repeat them:
 
-- E3, E5: videos made with ffmpeg's `testsrc` (`rate=120`) and `color` (`black`, `white`) sources, with `--pgm-target 'p-{:03}.pgm'`.
-- E4: random noise at 640x480, `rate=0.5`, `--width 640 --height 480`, then `--check-seek` on the flim.
+- E5: videos made with ffmpeg's `color` source (`black`, `white`), with `--pgm-target 'p-%03d.pgm'`.
 - S1, S3 to S6: a small Python UDP client talking to `flimstreamer`.
 - S2: a `transport` in memory, with a client that does what `stream_flim` does.

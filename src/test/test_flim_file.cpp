@@ -2,6 +2,7 @@
 
 #include "../common.hpp"
 #include "../errors.hpp"
+#include "../file_handle.hpp"
 #include "../flim.hpp"
 #include "../flimutil.hpp"
 
@@ -620,3 +621,31 @@ TEST_CASE("flimutil - --set-loop marks the file in place")
 }
 
 } // namespace macflim
+
+TEST_CASE("flim: refuses a frame too large for MacFlim")
+{
+    macflim::bitmap screen(512, 342);
+    std::vector<uint8_t> sound(370);
+    macflim::flim f{"FLIM\n"};
+    CHECK_NOTHROW(f.add(std::vector<macflim::frame>{
+        {screen, 1, std::vector<uint8_t>(macflim::frame::max_video_size(1)), sound, screen}}));
+    CHECK_THROWS_AS(
+        f.add(std::vector<macflim::frame>{{screen, 1, std::vector<uint8_t>(macflim::frame::max_size), sound, screen}}),
+        macflim::flim_error);
+}
+
+TEST_CASE("flim: write reports an error")
+{
+    auto path = (std::filesystem::temp_directory_path() / "test_flim_write_error.flim").string();
+    macflim::flim f{"FLIM\n"};
+    f.add_poster(macflim::bitmap(128, 86));
+    {
+        macflim::file_handle writable(path, "wb");
+        CHECK_NOTHROW(f.write(writable));
+    }
+    {
+        macflim::file_handle read_only(path, "rb");
+        CHECK_THROWS_AS(f.write(read_only), macflim::io_error);
+    }
+    std::filesystem::remove(path);
+}

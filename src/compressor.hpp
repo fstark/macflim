@@ -125,13 +125,18 @@ class copy_line_compressor final : public compressor
         //  How many lines can we afford within the budget?
         size_t target_count = budget / get_bytes_width();
 
+        //  The size and the position of the lines are 16 bits numbers: on screens of more than
+        //  64 KB, the lines at the bottom can't be reached
+        constexpr size_t max_16_bits = 65535;
+        target_count = std::min(target_count, max_16_bits / get_bytes_width());
+
         //  Budget too small for even one line — nothing to do
         if (target_count == 0)
             return {};
 
         // std::clog << "Lines: " << budget << " bytes " << target_count << " lines \n";
 
-        for (size_t i = 0; i < current.H(); i += target_count)
+        for (size_t i = 0; i < current.H() && i * get_bytes_width() <= max_16_bits; i += target_count)
         {
             bitmap fb = current;
             size_t lc = std::min(target_count, current.H() - i);

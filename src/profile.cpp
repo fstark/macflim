@@ -1,5 +1,7 @@
 #include "profile.hpp"
 
+#include <format>
+
 namespace macflim
 {
 
@@ -13,6 +15,18 @@ void encoding_profile::set_dither(std::string dither)
         dither_ = grayscale::dithering::blue_noise;
     else
         throw macflim::config_error("Wrong dither option : only 'ordered', 'error', and 'blue' are supported", dither);
+}
+
+void encoding_profile::set_error_algorithm(const std::string &algo)
+{
+    if (!get_error_diffusion_by_name(algo))
+    {
+        std::string names;
+        error_diffusion_algorithms([&](std::string_view name, std::string_view)
+                                   { names += std::format("{}'{}'", names.empty() ? "" : ", ", name); });
+        throw config_error(std::format("Unknown error diffusion algorithm (choose one of {})", names), algo);
+    }
+    error_algorithm_ = algo;
 }
 
 std::vector<std::string> encoding_profile::parse_codec_array(const char *const *codec_array)

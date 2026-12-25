@@ -1,6 +1,8 @@
 #include "../doctest.h"
 
 #include "../codec_spec.hpp"
+#include "../decoder.hpp"
+#include "../encode_frame.hpp"
 
 using namespace macflim;
 
@@ -351,4 +353,29 @@ TEST_CASE("make_codec: known codecs")
 TEST_CASE("make_codec: unknown codec throws")
 {
     CHECK_THROWS(static_cast<void>(make_codec("nonexistent", W, H)));
+}
+
+TEST_CASE("lines codec: on screens of more than 64 KB, only uses positions that fit in 16 bits")
+{
+    constexpr size_t LARGE_W = 640, LARGE_H = 870; //  69600 bytes
+    bitmap initial(LARGE_W, LARGE_H);
+    initial.fill(0x00);
+
+    //  Only the bottom has to change, partly out of reach
+    bitmap target = initial;
+    bitmap white(LARGE_W, LARGE_H);
+    white.fill(0xff);
+    target.copy_lines_from(white, 800, 70);
+
+    //  The result refers to the codecs: they must outlive it
+    const std::vector<codec_spec> codecs = {make_codec("lines", LARGE_W, LARGE_H)};
+    for (size_t budget : {800, 6000, 70000})
+    {
+        auto screen = initial;
+        auto result = encode_frame(screen, target, codecs, budget);
+        auto decoded = initial;
+        apply_delta(decoded, result.get_video_encoded_data());
+        CAPTURE(budget);
+        CHECK(decoded == screen);
+    }
 }

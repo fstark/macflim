@@ -29,7 +29,9 @@ int close_loop(pass_encoder &pass, const bitmap &loop_point)
 {
     constexpr int max_ticks = 600;
     int ticks = 0;
-    while (pass.frames().back().result->count_differences(loop_point) != 0 && ticks < max_ticks)
+    auto closed = [&]()
+    { return !pass.frames().empty() && pass.frames().back().result->count_differences(loop_point) == 0; };
+    while (!closed() && ticks < max_ticks)
     {
         pass.add_tick(loop_point);
         ticks++;

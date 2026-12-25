@@ -3,7 +3,7 @@
 #include "common.hpp"
 #include "encode_frame.hpp"
 
-#include <cassert>
+#include <algorithm>
 #include <format>
 #include <iostream>
 #include <iterator>
@@ -35,46 +35,57 @@ pass_encoder::pass_encoder(const encoding_settings &settings, const encoder_stat
 {
 }
 
+//  The next image is shown from its own time to the following image's time, rounded to ticks
+size_t pass_encoder::next_image_ticks() const
+{
+    return ticks_from_frame(image_count_ + 1, settings_.fps) - tick_;
+}
+
 double pass_encoder::add(const grayscale &image)
 {
+    if (next_image_ticks() == 0)
+    {
+        image_count_++;
+        return 1;
+    }
+
     double time = image_count_ / settings_.fps;
     return add_target(targets_.make(image, time));
 }
 
 double pass_encoder::add_target(const bitmap &target)
 {
-    //  The image is shown from its own time to the next image's time, rounded to ticks
+    size_t ticks = next_image_ticks();
     image_count_++;
-    size_t next_tick = ticks_from_frame(image_count_, settings_.fps);
-    size_t ticks = next_tick - tick_;
-    assert(ticks > 0);
 
     //  Without grouping, each tick is a frame of its own: the Mac refines the same target
     //  tick after tick, each time with one tick of budget and one tick of sound. With
-    //  grouping (fast Macs), the image is a single frame with the budget of all its ticks.
-    size_t frame_ticks = settings_.group ? ticks : 1;
-    size_t frame_count = ticks / frame_ticks;
-    assert(frame_count * frame_ticks == ticks);
-
-    for (size_t i = 0; i != frame_count; i++)
+    //  grouping (fast Macs), the image is a single frame with the budget of all its ticks,
+    //  unless it's too long for one frame.
+    while (ticks > 0)
     {
-        auto sound = next_sound(frame_ticks);
-        auto step = encode_frame(screen_, target, settings_.codecs, settings_.byterate * frame_ticks);
-        frames_.push_back(frame{target, frame_ticks, step.get_video_encoded_data(), sound, step.image()});
+        size_t frame_ticks = settings_.group ? std::min(ticks, frame::max_ticks) : 1;
+        add_frame(target, frame_ticks);
+        ticks -= frame_ticks;
         log_progress();
     }
 
-    tick_ = next_tick;
-    return frames_.back().result->proximity(target);
+    return screen_.proximity(target);
 }
 
 double pass_encoder::add_tick(const bitmap &target)
 {
-    auto sound = next_sound(1);
-    auto step = encode_frame(screen_, target, settings_.codecs, settings_.byterate);
-    frames_.push_back(frame{target, 1, step.get_video_encoded_data(), sound, step.image()});
-    tick_++;
-    return frames_.back().result->proximity(target);
+    add_frame(target, 1);
+    return screen_.proximity(target);
+}
+
+void pass_encoder::add_frame(const bitmap &target, size_t ticks)
+{
+    auto sound = next_sound(ticks);
+    size_t budget = std::min(settings_.byterate * ticks, frame::max_video_size(ticks));
+    auto step = encode_frame(screen_, target, settings_.codecs, budget);
+    frames_.push_back(frame{target, ticks, step.get_video_encoded_data(), sound, step.image()});
+    tick_ += ticks;
 }
 
 //  The sound for the next 'ticks' ticks. Past the end of the sound, ticks are silent.

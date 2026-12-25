@@ -1,5 +1,6 @@
 #include "../doctest.h"
 
+#include "../errors.hpp"
 #include "../profile.hpp"
 
 using namespace macflim;
@@ -244,14 +245,15 @@ TEST_CASE("profile: set_error_algorithm")
     encoding_profile p;
     REQUIRE(encoding_profile::profile_named("se30", p));
 
-    p.set_error_algorithm("floyd-steinberg");
-    CHECK(p.error_algorithm() == "floyd-steinberg");
+    p.set_error_algorithm("floyd");
+    CHECK(p.error_algorithm() == "floyd");
+    CHECK_THROWS_AS(p.set_error_algorithm("floyd-steinberg"), config_error);
+    CHECK(p.error_algorithm() == "floyd");
 
     p.set_error_algorithm("atkinson");
     CHECK(p.error_algorithm() == "atkinson");
 
-    p.set_error_algorithm("");
-    CHECK(p.error_algorithm() == "");
+    CHECK_THROWS_AS(p.set_error_algorithm(""), config_error);
 }
 
 TEST_CASE("profile: set_error_bleed")
