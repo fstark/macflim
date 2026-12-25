@@ -18,6 +18,8 @@ typedef struct CopyRecord
 	struct ResourceSpec resources[1];
 };
 
+#define kMaxResources	170		//	Mini MacFlim has a lot less
+
 Boolean SelfGetMiniPlayer()
 {
 	short dest = CurResFile();
@@ -45,18 +47,28 @@ Boolean SelfGetMiniPlayer()
 	while (Count1Resources('SELF')!=0)
 	{
 		Handle h = Get1IndResource( 'SELF', 1 );
-		if (ResError()) return FALSE;
-		RmveResource( h );
-		if (ResError()) return FALSE;
+		if (h)
+			RmveResource( h );
+		if (!h || ResError())
+		{
+			CloseResFile( source );
+			UseResFile( dest );
+			return FALSE;
+		}
 		DisposHandle( h );
-		if (ResError()) return FALSE;
 	}
 	UpdateResFile( dest );
 
 	UseResFile( source );
 
 	//	Create the right 'COPY' resource
-	sCopyHdl = (struct CopyRecord **)NewHandle( 1024L );	//	Hopefully large enough
+	sCopyHdl = (struct CopyRecord **)NewHandle( 4+kMaxResources*sizeof( struct ResourceSpec ) );
+	if (!sCopyHdl)
+	{
+		CloseResFile( source );
+		UseResFile( dest );
+		return FALSE;
+	}
 	HLock( sCopyHdl );
 
 	for (i=0;i!=Count1Types();i++)
@@ -65,7 +77,7 @@ Boolean SelfGetMiniPlayer()
 
 		Get1IndType( &rType, i+1 );
 
-		for (j=0;j!=Count1Resources(rType);j++)
+		for (j=0;j!=Count1Resources(rType) && selfIndex!=kMaxResources;j++)
 		{
 			Handle h = Get1IndResource( rType, j+1 );
 			short id;
@@ -100,9 +112,9 @@ Boolean SelfGetMiniPlayer()
 	UseResFile( dest );
 	AddResource( sCopyHdl, 'COPY', 128, "\p" );
 	WriteResource( sCopyHdl );
-	UseResFile( source );
 
 	CloseResFile( source );
+	UseResFile( dest );
 
 	return TRUE;
 }

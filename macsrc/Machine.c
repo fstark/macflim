@@ -128,6 +128,13 @@ Boolean MachineIsMinimal( void )
 
 //	-------------------------------------------------------------------
 
+Boolean MachineIsXL( void )
+{
+	return gMachine.model==0x00;
+}
+
+//	-------------------------------------------------------------------
+
 Size MachineGetMemory( void )
 {
 	return gMachine.memory;

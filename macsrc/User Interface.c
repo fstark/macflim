@@ -42,8 +42,6 @@ static Boolean IsFlimTypeCorrect( Str255 fName, short vRefNum, long dirID )
 
 	err = UtilGetFileTypeCreator( fName, vRefNum, dirID, &type, NULL );
 
-	CheckErr( err, "UtilGetFileTypeCreator" );
-
 	if (err==noErr &&
 			(type=='FLIM' || type=='MMFL'))
 		return TRUE;
@@ -113,8 +111,6 @@ static void SetFlimTypeCreator( Str255 fName, short vRefNum, long dirID )
 
 	err = PBHGetFInfo( &pb, FALSE );
 
-	CheckErr( err, "PBHGetFInfo" );
-
 	if (err==noErr)
 	{
 		pb.fileParam.ioCompletion = NULL;
@@ -126,9 +122,7 @@ static void SetFlimTypeCreator( Str255 fName, short vRefNum, long dirID )
 
 		pb.fileParam.ioFlFndrInfo.fdType='FLIM';
 		pb.fileParam.ioFlFndrInfo.fdCreator='FLPL';
-		err = PBHSetFInfo( &pb, FALSE );
-
-		CheckErr( err, "PBHSetFInfo" );
+		PBHSetFInfo( &pb, FALSE );		//	Fails on a locked disk: we can play it anyway
 	}
 }
 
@@ -309,7 +303,8 @@ static Boolean DoIt( HFileInfo *hfi )
 	if (IsFlimTypeCorrect(hfi->ioNamePtr, hfi->ioVRefNum, hfi->ioFlParID )
 	|| gDeepInspection && IsFlimTypeCorrectDeep( hfi->ioNamePtr, hfi->ioVRefNum, hfi->ioFlParID ))
 	{
-		SetFlimTypeCreatorIfNeeded( hfi->ioNamePtr, hfi->ioVRefNum, hfi->ioFlParID );
+		if (!SetFlimTypeCreatorIfNeeded( hfi->ioNamePtr, hfi->ioVRefNum, hfi->ioFlParID ))
+			return TRUE;		//	Corrupted
 
 		if (!LibraryAddFlim( &sLibrary, hfi->ioNamePtr, hfi->ioVRefNum, hfi->ioFlParID ))
 		{
@@ -686,7 +681,7 @@ static eIterateChoice ApplyPlay( LibraryPtr lib, int index, Str255 fName, short 
 	{
 		case kScreenError:
 			ShowCursor();
-			Alert( kALRTErrorNoBWScreenID, NULL );
+			UtilModalDialog( kALRTErrorNoBWScreenID );	//	In spite of its name
 			HideCursor();
 			//	fall through
 		case kError:
@@ -1218,7 +1213,6 @@ static void UserInterfaceDoMouse( EventRecord *anEvent )
 		}
 		case inGrow:
 		{
-			WindowPtr frontWindow = FrontWindow();
 			Rect theRect;
 			long res;
 			short w,h;
@@ -1228,23 +1222,24 @@ static void UserInterfaceDoMouse( EventRecord *anEvent )
 				LibaryGetMinHeight( sLibrary ),
 				LibaryGetMaxWidth( sLibrary ),
 				LibaryGetMaxHeight( sLibrary ) );
-			res = GrowWindow( frontWindow, anEvent->where, &theRect );
+			res = GrowWindow( theWindow, anEvent->where, &theRect );
 			if (res)
 			{
 				h = HiWord( res );
 				w = LibraryGetBestWidth( sLibrary, LoWord( res ) );
 			
-				SizeWindow( frontWindow, w, h, TRUE );
+				SizeWindow( theWindow, w, h, TRUE );
 				LibraryWindowResized( sLibrary );
 			}
 
 			{
 				GrafPtr savePort;
 				GetPort( &savePort );
-				SetPort( frontWindow );
-				InvalRect( &frontWindow->portRect );
+				SetPort( theWindow );
+				InvalRect( &theWindow->portRect );
 				SetPort( savePort );
 			}
+			break;
 		}
 		case inGoAway:
 			UserInterfaceDoGoAway( theWindow, anEvent->where );
@@ -1325,6 +1320,8 @@ void UserInterfaceLoop()
 
 	while (!sFinished)
 	{
+		SystemTask();		//	Time for the desk accessories
+
 			//	#### If I understood correctly, this should be WaitNextEvent for multi-finder
 			//	see technote #158
 		if (!GetNextEvent( everyEvent, &theEvent ))

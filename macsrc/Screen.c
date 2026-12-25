@@ -240,7 +240,7 @@ static void ScreenPrint( ScreenPtr screen, unsigned char *p, const char *s )
             if (logx==64)
             {
                 p -= logx;
-                p += 8*screen->rowBytes*64;
+                p += 8*screen->rowBytes;
                 logy++;
                 logx = 0;
             }
@@ -249,7 +249,7 @@ static void ScreenPrint( ScreenPtr screen, unsigned char *p, const char *s )
             if (c=='\n')
             {  
                 p -= logx;
-                p += 8*screen->rowBytes*64;
+                p += 8*screen->rowBytes;
                 logx = 0;
                 logy++;
             }
@@ -349,6 +349,7 @@ ScreenPtr ScreenInit( ScreenPtr scrn )
 	scrn->rowBytes = port->portBits.rowBytes;
 
 	scrn->ready = FALSE;
+	scrn->badCodec = FALSE;
 
 	return scrn;
 
@@ -427,8 +428,6 @@ void ScreenFlash( ScreenPtr scrn, short from, short lines )
 //	Returns TRUE if flim can play, FALSE if flim is not playable
 //	-------------------------------------------------------------------
 
-extern long *gOffsets;//####hack from codec.c
-
 Boolean ScreenVideoPlayable( ScreenPtr scrn, short width, short height )
 {
 	return scrn->width>=width && scrn->height>=height;
@@ -440,6 +439,7 @@ Boolean ScreenVideoPrepare( ScreenPtr scrn, short playback_left, short playback_
 	short rowbytes = width/8;
 
 	scrn->ready = FALSE;
+	scrn->badCodec = FALSE;
 
 		//	Flim is larger than screen, nothing we can do.
 	if (!ScreenVideoPlayable( scrn, width, height))
@@ -490,7 +490,11 @@ Boolean ScreenVideoPrepare( ScreenPtr scrn, short playback_left, short playback_
 	}
 		//	Create the offset table if we have different sizes
 	if (scrn->ccb.source_width8!=scrn->ccb.output_width8)
-		CreateOffsetTable( &scrn->ccb.offsets32, scrn->baseAddr, scrn->flim_width, scrn->flim_height, scrn->rowBytes*8 );
+		if (!CreateOffsetTable( &scrn->ccb.offsets32, scrn->baseAddr, scrn->flim_width, scrn->flim_height, scrn->rowBytes*8 ))
+		{
+			MessageStr( "\pNot enough memory to play this flim" );
+			return FALSE;
+		}
 
 	scrn->ready = TRUE;
 
@@ -509,7 +513,11 @@ void ScreenUncompressFrame( ScreenPtr scrn, char *source )
 		return;
 	
 	if (codec<0 || codec>=kCodecCount)
-		ExitToShell();
+	{		//	We may be at interrupt time: the main loop will see it
+		scrn->badCodec = TRUE;
+		scrn->ready = FALSE;
+		return;
+	}
 
 #ifdef NODISPLAY
 	return ;

@@ -10,8 +10,6 @@ Defects, simplifications and improvements found in the Mac player (`macsrc/`), t
 - **[read]**: found by reading only. Confirm it before fixing.
 - **[check]**: depends on something not verified (a resource, a Mac model, the 68K compiler's behaviour).
 
-No Mac code was run for this analysis: every `macsrc/` item is [read] or [check].
-
 IDs (`M7`, `E5`, `S1`...) are only for reference in this file.
 
 ## Before you start
@@ -40,60 +38,18 @@ IDs (`M7`, `E5`, `S1`...) are only for reference in this file.
 
 **M7. Directory IDs cut to 16 bits [read].** HFS directory IDs are `long`. They are `short` in `struct LibraryEntryFlim` (`Library.c:27`). Flims in directories with an ID above 32767, common on large or old disks, are not found. The library structure is saved in the 'FLIM' resource: changing it needs a version bump and a migration.
 
-### Medium
-
-**M8. 16-bit overflows on large or long flims [read].**
-
-- `Flim.c:136` and `:251`: the TOC is read as signed `short`. A frame over 32767 bytes gets a negative size. `flimmaker` no longer makes such frames, but older flims of slow videos (2 images per second or less, with sound) have them.
-- `Flim.c:256` and `:83`: in network mode, `int l = frameCount` and `short blockCount` overflow after 32767 frames, about 9 minutes at 60 frames per second.
-
-**M9. The flim header is barely checked [read].** `Flim.c:190`: only a read of 0 bytes is an error. A negative `streamCount`, or one below 3, is accepted (`:208` checks only the maximum), and an info stream larger than the structure overflows it. A damaged file can crash the Mac.
-
-**M10. Failed offset table is ignored [read].** `Screen.c:493` ignores the result of `CreateOffsetTable`. With a NULL table, the "all" codecs (flim narrower than the screen) write to random addresses. It should refuse to play. The table is also filled twice.
-
-**M11. `Self Player.c` can leave the resource file of Mini MacFlim open [read].** On an early return of `SelfGetMiniPlayer`.
-
-**M12. HyperCard XCMD options [read].** `XCMD.c:181` stores the `sound` option in `loop`: it has no effect on sound and changes looping. The option globals (`error`, `loop`, `mouse`, `x`, `y`) are not reset between calls, so an option can leak into the next call. `mouse` is parsed and never used. The preferences handle is never released.
-
-**M13. Interrupt-time code that can show a dialog or quit [read].** `Screen.c:512` calls `ExitToShell` on an unknown codec, and `Playback Sound.c:45` and `:51` use `assert`, which opens a dialog. Both can run at interrupt time. Set an error flag and let the main loop stop playback.
-
-**M14. Silence buffer is 12 ticks [read].** `Playback Sound.c:124`. A muted or silent frame longer than 12 ticks plays whatever follows the buffer. Clamp or loop.
-
-**M15. Library window [read].**
-
-- `case inGrow` (`User Interface.c:1232`) has no `break` and falls into `inGoAway`, so releasing a resize calls the close box code. It also resizes `FrontWindow()`, not the clicked window.
-- `UtilRealloc` (`Library.c:178`) leaks the old block.
-- `LibraryRemoveFlim` unloads an entry with an index that may no longer be valid.
-- A flim whose checksum fails is still added by "find all".
-- A file information error ends the whole app (`CheckErr`).
-- `contentHeight` is a `short` and overflows at about 790 flims.
-
-### Low
-
-- `Playback VBL Sound.c` writes to Plus hardware addresses when `MachineIsPlusOrEarlier()`. This is also true for minimal machines, which include the Mac XL [check]. In practice the preferences choose plain VBL there, except in Mini MacFlim.
-- `MacFlim Player.c:232` gives an ALRT id to a function that opens a DLOG. Check that a DLOG with the same id exists [check].
-- `Screen.c:243` and `:252`: `ScreenPrint` moves by 64 times too much at a new line, and writes outside the screen. Debug only.
-- The event loop uses `GetNextEvent` without `SystemTask`, so desk accessories get no time.
-- `ChecksumFlim...` doesn't check that its 20000-byte buffer was allocated.
-- The Fletcher sum may give 0xFFFF where the encoder writes 0 (equal modulo 65535) [check].
-- `Preferences.c`: an upgrade from an older version sets only 3 fields.
-- `Util.c`: `StrCatPP` copies one byte too many, `DebugStrLong` prints the wrong string.
-- `Mouse.c` (XCMD): the cursor is written with longs and spills over the right edge of the screen.
-- `Playback Sync.c` disposes of the flim twice (development only).
-
 ## Simplifications
 
-- **One `FileOpen` helper.** The same `PBHOpen`/`PBOpen` block is copied about 6 times (`Flim.c`, `Checksum.c` twice, `User Interface.c` twice, `MacFlim Player.c`). The "FLIM\n" check is written 3 times.
+- **One `FileOpen` helper.** The same `PBHOpen` block is copied in `Flim.c`, `Checksum.c`, `User Interface.c` and `MacFlim Player.c`. The "FLIM\n" check is written several times.
 - **One invert and one lines implementation**, taking the row width, instead of `_same`/`_all` pairs that drift apart. Speed matters less for these than for z32.
-- Unused, according to grep (confirm with a build): `FlimGetMaxBlockSize` (`Flim.h:84`) and `BlockKill` (`Playback.h:86`) are declared but never defined. `FileFilter` (`MacFlim Player.c:108`), `LibraryOffscreenDispos` (`Library.c:167`) and `gOffsets` (`Screen.c:430`) are never used.
-- The dead `if (FALSE)` MFS branches in `Checksum.c`.
 - Two copies of `TestKey`, two nearly identical VBL paths.
 - The header comment of `Flim.h` describes an old format.
+- The `mouse` option of the HyperCard XCMD is read and never used: a click always stops the flim. Implement it or remove it.
 
 ## Improvements
 
+- The library window can't show more than 263 lines of flims (about 790 flims with the default width): QuickDraw coordinates are 16 bits.
 - Write an assembly version of invert and lines only if measured to be useful.
-- Validate a flim once when opening it (header, component sizes, TOC sum equal to the movie size, frame sizes), so that the interrupt code can trust it.
 - The unit tests compile the C decoders of `Codec.c` on the PC and compare them with `src/decoder.cpp` (`src/test/test_mac_codec.cpp`). The two assembly z32 decoders, the ones Macs use, are still not tested.
 
 ---

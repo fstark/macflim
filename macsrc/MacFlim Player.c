@@ -102,54 +102,6 @@ end:
 }
 
 //	-------------------------------------------------------------------
-//	Filter function : returns TRUE if file is not a FLIM
-//	-------------------------------------------------------------------
-
-static pascal Boolean FileFilter( FileParam *pbp )
-{
-	OSErr err;
-	short fRefNum;
-	long read_size = 5;
-	char buffer[522];
-	static char magic[] = { 'F', 'L', 'I', 'M', 0x0a };
-	Boolean theResult = TRUE;
-
-		//	Constructing an HFS param block
-	HParamBlockRec pb;
-	pb.ioParam.ioNamePtr = pbp->ioNamePtr;
-	pb.ioParam.ioVRefNum = pbp->ioVRefNum;
-	pb.ioParam.ioPermssn = fsRdPerm;
-	pb.ioParam.ioMisc = 0;
-	pb.ioParam.ioVersNum = 0;
-	pb.fileParam.ioDirID = CurDirStore;
-	
-		//	Open file
-	err = PBHOpen( &pb, FALSE );
-	if (err!=noErr)
-	{
-		return TRUE;
-	}
-
-		//	Read 5 chars
-	pb.ioParam.ioReqCount = 5;
-	pb.ioParam.ioPosMode = fsFromStart;
-	pb.ioParam.ioPosOffset = 0;
-	pb.ioParam.ioBuffer = buffer;
-	err = PBRead( &pb, FALSE );
-	if (err==noErr)
-	{
-		if (memcmp(buffer, magic, 5)==0)
-			theResult = FALSE;
-	}
-
-		//	Close file
-	err = PBClose( &pb, 0 );
-	CheckErr( err, "PBClose" );
-
-	return theResult;
-}
-
-//	-------------------------------------------------------------------
 //	Main function
 //	-------------------------------------------------------------------
 

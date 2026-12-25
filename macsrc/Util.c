@@ -321,7 +321,7 @@ void StrCatPC( Str255 p, const char *q )
 
 void StrCatPP( Str255 p, Str255 q )
 {
-	my_memcpy( p+p[0]+1, q+1, q[0]+1 );
+	my_memcpy( p+p[0]+1, q+1, q[0] );
 	p[0] += q[0];
 }
 
@@ -499,7 +499,7 @@ void DebugStrLong( Str255 s, long l )
 	StrCpyPP( buffer, s );
 	StrCatPP( buffer, (void *)lStr );
 
-	DebugStr( lStr );
+	DebugStr( buffer );
 }
 
 //	-------------------------------------------------------------------

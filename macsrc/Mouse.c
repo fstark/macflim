@@ -114,7 +114,7 @@ void DrawMouse( void )
 
 	if (x<0) x = 0;
 	if (y<0) y = 0;
-	if (x>=gScreen->width-16) x = gScreen->width-16;
+	if (x>gScreen->width-17) x = gScreen->width-17;	//	We write longs: 16 would write after the line
 	if (y>=gScreen->height-16) y = gScreen->height-16;
 
 	offset = y*(unsigned long)gScreen->rowBytes + (x>>3)&(~0x1);

@@ -80,8 +80,6 @@ ePlayResult FlimSyncPlay( FlimPtr flim, short playback_left, short playback_top 
 	
 end:
 
-	FlimDispos( flim );
-
 	tick = TickCount()-tick;
 
 	return theResult;

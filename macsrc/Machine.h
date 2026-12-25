@@ -16,6 +16,9 @@ void MachineInit( void );
 
 Boolean MachineIsMinimal( void );
 
+	//	Not the sound hardware of the other minimal machines
+Boolean MachineIsXL( void );
+
 //	-------------------------------------------------------------------
 //	Returns the amount of memory that was available at startup
 //	-------------------------------------------------------------------

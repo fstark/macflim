@@ -33,7 +33,6 @@ Boolean CreateOffsetTable(
 	long total_offset_count = input_width_long*(long)input_height;
 	unsigned long **p;
 	int x,y;
-	int i;
 
 	if (*offsets)
 		MyDisposPtr( *offsets );
@@ -41,9 +40,6 @@ Boolean CreateOffsetTable(
 	*offsets = (unsigned long **)MyNewPtr( total_offset_count*sizeof(long) );
 	if (!*offsets)
 		return FALSE;
-
-	for (i=0;i!=total_offset_count;i++)
-		(*offsets)[i] = (unsigned long *)base_addr;
 
 	p = *offsets;
 	for (y=0;y!=input_height;y++)
