@@ -115,9 +115,7 @@ class copy_line_compressor final : public compressor
 
     std::vector<uint8_t> compress(bitmap &current, const bitmap &target, /* weigths, */ size_t budget) const override
     {
-        bitmap result{current};
-
-        size_t q = 0;
+        size_t q = 0; //  Pixels fixed by the best lines so far
 
         size_t line_start = 0;
         size_t line_count = 0;
@@ -138,26 +136,18 @@ class copy_line_compressor final : public compressor
 
         for (size_t i = 0; i < current.H() && i * get_bytes_width() <= max_16_bits; i += target_count)
         {
-            bitmap fb = current;
             size_t lc = std::min(target_count, current.H() - i);
-            fb.copy_lines_from(target, i, lc);
-            auto res = fb.count_differences(current);
-            if (res > q)
+            size_t differences = current.count_differences(target, i, lc);
+            if (differences > q)
             {
-                q = res;
-                result = fb;
-                // std::clog << "[" << q << "]";
+                q = differences;
                 line_start = i;
                 line_count = lc;
             }
         }
 
-        // std::clog << "COPY LINES : line_count == " << line_count << "  line_count " << line_count << "\n";
-        // std::clog << "COPY LINES : bytes_count == " << line_count*get_bytes_width() << "  offset " <<
-        // line_start*get_bytes_width() << "\n";
-
-        current = result; //  #### THIS SEEMS VERY WRONG! WE SHOULD APPLY THE LINES TO CURRENT OR RETURN THE BEST FB
-                          //  FROM ABOVE LOOP
+        if (line_count)
+            current.copy_lines_from(target, line_start, line_count);
 
         std::vector<uint8_t> data;
         auto out = std::back_inserter(data);

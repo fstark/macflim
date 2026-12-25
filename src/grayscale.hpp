@@ -3,6 +3,7 @@
 #include "common.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <functional>
@@ -58,6 +59,41 @@ class grayscale
         return grayscale_[x + y * W_];
     }
 
+    //  The W() pixels of a line, for loops that go through the whole image
+    [[nodiscard]] const float *line(size_t y) const
+    {
+        assert(y < H_);
+        return grayscale_.data() + y * W_;
+    }
+    [[nodiscard]] float *line(size_t y)
+    {
+        assert(y < H_);
+        return grayscale_.data() + y * W_;
+    }
+
+    //  All the pixels, line after line
+    [[nodiscard]] auto begin()
+    {
+        return grayscale_.begin();
+    }
+    [[nodiscard]] auto end()
+    {
+        return grayscale_.end();
+    }
+
+    //  The values of the 256 levels of a video
+    [[nodiscard]] static const std::array<float, 256> &levels()
+    {
+        static const auto values = []()
+        {
+            std::array<float, 256> res;
+            for (size_t i = 0; i != res.size(); i++)
+                res[i] = i / 255.0;
+            return res;
+        }();
+        return values;
+    }
+
     enum class dithering
     {
         error_diffusion = 0,
@@ -69,7 +105,8 @@ class grayscale
 
     void set_luma(const uint8_t *y) //  Sets the (monochrome) content from a Y luma buffer of W*H bytes
     {
-        std::transform(y, y + W_ * H_, std::begin(grayscale_), [](auto v) { return v / 255.0; });
+        const auto &values = levels();
+        std::transform(y, y + W_ * H_, std::begin(grayscale_), [&](auto v) { return values[v]; });
     }
 };
 

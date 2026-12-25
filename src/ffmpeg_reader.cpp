@@ -245,6 +245,8 @@ class ffmpeg_reader final : public input_reader
         if (ret < 0)
             throw ffmpeg_error("Failed to copy video codec parameters", ret);
 
+        video_codec_context_->thread_count = 0; //  As many as there are cores
+
         AVDictionary *opts = NULL;
         av_dict_set(&opts, "refcounted_frames", "0", 0); //  Do not refcount
 

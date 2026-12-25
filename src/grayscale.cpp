@@ -63,9 +63,43 @@ void copy(grayscale &destination, const grayscale &source, bool black_bars, doub
 //  ------------------------------------------------------------------
 void fill(grayscale &img, float value)
 {
-    for (size_t y = 0; y != img.H(); y++)
-        for (size_t x = 0; x != img.W(); x++)
-            img.at(x, y) = value;
+    std::fill(img.begin(), img.end(), value);
+}
+
+//  ------------------------------------------------------------------
+//  Applies a NxN kernel, except on the borders of the image, which don't change
+//
+//  Goes line by line, adding one element of the kernel at a time for the whole line, which the
+//  compiler vectorises. The elements are added column by column: another order would round
+//  differently, and change the flims.
+//  ------------------------------------------------------------------
+template <size_t N> static grayscale convolve(const grayscale &src, const float (&kernel)[N][N])
+{
+    constexpr size_t border = N / 2;
+    auto res = src;
+    if (src.W() < N || src.H() < N)
+        return res;
+
+    const size_t count = src.W() - 2 * border;
+    std::vector<float> sums(count);
+
+    for (size_t y = border; y != src.H() - border; y++)
+    {
+        std::fill(sums.begin(), sums.end(), 0.0f);
+        for (size_t x0 = 0; x0 != N; x0++)
+            for (size_t y0 = 0; y0 != N; y0++)
+            {
+                const float k = kernel[x0][y0];
+                const float *from = src.line(y + y0 - border) + x0;
+                float *to = sums.data();
+                if (k != 0)
+                    for (size_t x = 0; x != count; x++)
+                        to[x] += from[x] * k;
+            }
+        std::copy(sums.begin(), sums.end(), res.line(y) + border);
+    }
+
+    return res;
 }
 
 //  ------------------------------------------------------------------
@@ -73,27 +107,12 @@ void fill(grayscale &img, float value)
 //  ------------------------------------------------------------------
 grayscale sharpen(const grayscale &src)
 {
-    float kernel[3][3] = {
+    static constexpr float kernel[3][3] = {
         {0.0, -1.0, 0.0},
         {-1.0, 5.0, -1.0},
         {0.0, -1.0, 0.0},
     };
-
-    auto res = src;
-
-    for (size_t x = 1; x != src.W() - 1; x++)
-        for (size_t y = 1; y != src.H() - 1; y++)
-        {
-            float v = 0;
-            for (size_t x0 = 0; x0 != 3; x0++)
-                for (size_t y0 = 0; y0 != 3; y0++)
-                {
-                    v += src.at(x + x0 - 1, y + y0 - 1) * kernel[x0][y0];
-                }
-            res.at(x, y) = v;
-        }
-
-    return res;
+    return convolve(src, kernel);
 }
 
 //  ------------------------------------------------------------------
@@ -101,30 +120,16 @@ grayscale sharpen(const grayscale &src)
 //  ------------------------------------------------------------------
 grayscale blur3(const grayscale &src)
 {
-    static float kernel[3][3] = {
+    static constexpr float kernel[3][3] = {
         {1.0 / 9, 1.0 / 9, 1.0 / 9},
         {1.0 / 9, 1.0 / 9, 1.0 / 9},
         {1.0 / 9, 1.0 / 9, 1.0 / 9},
     };
+    auto res = convolve(src, kernel);
 
-    auto res = src;
-
-    for (size_t x = 1; x != src.W() - 1; x++)
-        for (size_t y = 1; y != src.H() - 1; y++)
-        {
-            float v = 0;
-            for (size_t x0 = 0; x0 != 3; x0++)
-                for (size_t y0 = 0; y0 != 3; y0++)
-                {
-                    v += src.at(x + x0 - 1, y + y0 - 1) * kernel[x0][y0];
-                }
-            if (v < 0)
-                v = 0;
-            if (v > 1)
-                v = 1;
-            res.at(x, y) = v;
-        }
-
+    for (size_t y = 1; y + 1 < res.H(); y++)
+        for (size_t x = 1; x + 1 < res.W(); x++)
+            res.line(y)[x] = std::clamp(res.line(y)[x], 0.0f, 1.0f);
     return res;
 }
 
@@ -133,29 +138,14 @@ grayscale blur3(const grayscale &src)
 //  ------------------------------------------------------------------
 grayscale blur5(const grayscale &src)
 {
-    float kernel[5][5] = {
+    static constexpr float kernel[5][5] = {
         {1.0 / 256, 4.0 / 256, 6.0 / 256, 4.0 / 256, 1.0 / 256},
         {4.0 / 256, 16.0 / 256, 24.0 / 256, 16.0 / 256, 4.0 / 256},
         {6.0 / 256, 24.0 / 256, 36.0 / 256, 24.0 / 256, 6.0 / 256},
         {4.0 / 256, 16.0 / 256, 24.0 / 256, 16.0 / 256, 4.0 / 256},
         {1.0 / 256, 4.0 / 256, 6.0 / 256, 4.0 / 256, 1.0 / 256},
     };
-
-    auto res = src;
-
-    for (size_t x = 2; x != src.W() - 2; x++)
-        for (size_t y = 2; y != src.H() - 2; y++)
-        {
-            float v = 0;
-            for (size_t x0 = 0; x0 != 5; x0++)
-                for (size_t y0 = 0; y0 != 5; y0++)
-                {
-                    v += src.at(x + x0 - 2, y + y0 - 2) * kernel[x0][y0];
-                }
-            res.at(x, y) = v;
-        }
-
-    return res;
+    return convolve(src, kernel);
 }
 
 //  ------------------------------------------------------------------
@@ -165,11 +155,8 @@ grayscale flip(const grayscale &src)
 {
     grayscale res = src;
 
-    for (size_t x = 0; x != src.W() / 2; x++)
-        for (size_t y = 0; y != src.H(); y++)
-        {
-            std::swap(res.at(x, y), res.at(res.W() - 1 - x, y));
-        }
+    for (size_t y = 0; y != res.H(); y++)
+        std::reverse(res.line(y), res.line(y) + res.W());
 
     return res;
 }
@@ -181,11 +168,8 @@ grayscale invert(const grayscale &src)
 {
     grayscale res = src;
 
-    for (size_t x = 0; x != src.W(); x++)
-        for (size_t y = 0; y != src.H(); y++)
-        {
-            res.at(x, y) = 1 - res.at(x, y);
-        }
+    for (float &v : res)
+        v = 1 - v;
 
     return res;
 }
@@ -226,19 +210,16 @@ grayscale black(const grayscale &src, double percent)
 
     percent /= 100;
 
-    for (size_t x = 0; x != src.W(); x++)
-        for (size_t y = 0; y != src.H(); y++)
-        {
-            // if (res.at(x,y)<1.0/256.0*16)
-            //     res.at(x,y) = 0;
-            double v = res.at(x, y);
-            // 1/16 -> 0
-            // 1 -> 1
-            v = (v - percent) / (1 - percent);
-            if (v < 0)
-                v = 0;
-            res.at(x, y) = v;
-        }
+    //  1/16 -> 0
+    //  1 -> 1
+    for (float &pixel : res)
+    {
+        double v = pixel;
+        v = (v - percent) / (1 - percent);
+        if (v < 0)
+            v = 0;
+        pixel = v;
+    }
 
     return res;
 }
@@ -252,19 +233,14 @@ grayscale white(const grayscale &src, double percent)
 
     percent /= 100;
 
-    for (size_t x = 0; x != src.W(); x++)
-        for (size_t y = 0; y != src.H(); y++)
-        {
-            // if (res.at(x,y)<1.0/256.0*16)
-            //     res.at(x,y) = 0;
-            double v = res.at(x, y);
-            // 1/16 -> 0
-            // 1 -> 1
-            v = v * (1 + percent);
-            if (v > 1)
-                v = 1;
-            res.at(x, y) = v;
-        }
+    for (float &pixel : res)
+    {
+        double v = pixel;
+        v = v * (1 + percent);
+        if (v > 1)
+            v = 1;
+        pixel = v;
+    }
 
     return res;
 }
@@ -276,11 +252,16 @@ grayscale gamma(const grayscale &src, double gamma)
 {
     grayscale res = src;
 
-    for (size_t x = 0; x != src.W(); x++)
-        for (size_t y = 0; y != src.H(); y++)
-        {
-            res.at(x, y) = pow(src.at(x, y), gamma);
-        }
+    //  pow is slow. When gamma is the first filter, there are only the 256 levels of the video
+    const auto &levels = grayscale::levels();
+    std::array<float, 256> corrected;
+    std::transform(levels.begin(), levels.end(), corrected.begin(), [=](float v) { return pow(v, gamma); });
+
+    for (float &v : res)
+    {
+        size_t level = v >= 0 && v <= 1 ? static_cast<size_t>(v * 255 + 0.5f) : 0;
+        v = levels[level] == v ? corrected[level] : static_cast<float>(pow(v, gamma));
+    }
 
     return res;
 }
