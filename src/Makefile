@@ -35,6 +35,7 @@ ifeq ($(OS),Windows_NT)
 endif
 
 TARGET := ../flimmaker$(EXE)
+FFMPEG_LIBS := -lavformat -lavcodec -lswscale -lswresample -lavutil
 
 # Kind of build: release, debug or coverage. Each has its own objects, in build/<kind>/,
 # so that one never reuses what another compiled with different flags.
@@ -100,7 +101,7 @@ OBJS = $(addprefix $(OBJDIR)/, grayscale.o writer.o ruler.o watermark.o imgcompr
 -include $(OBJS:.o=.d)
 
 $(OBJDIR)/flimmaker$(EXE): $(OBJS)
-	${CPP} ${CXXFLAGS} $(LDLIBS) $(OBJS) -lavformat -lavcodec -lavutil -o $@
+	${CPP} ${CXXFLAGS} $(LDLIBS) $(OBJS) $(FFMPEG_LIBS) -o $@
 
 # Unit test files
 TEST_OBJS = $(addprefix $(OBJDIR)/, test/test_main.o test/test_common.o test/test_imgcompress.o test/test_bitmap.o test/test_codecs.o \
@@ -118,7 +119,7 @@ TEST_SHARED_OBJS = $(addprefix $(OBJDIR)/, common.o imgcompress.o ruler.o profil
 -include $(TEST_OBJS:.o=.d) $(TEST_SHARED_OBJS:.o=.d)
 
 $(OBJDIR)/unit_tests$(EXE): $(TEST_OBJS) $(TEST_SHARED_OBJS)
-	${CPP} ${CXXFLAGS} $(LDLIBS) $(TEST_OBJS) $(TEST_SHARED_OBJS) -lavformat -lavcodec -lavutil $(SOCKET_LIBS) -o $@
+	${CPP} ${CXXFLAGS} $(LDLIBS) $(TEST_OBJS) $(TEST_SHARED_OBJS) $(FFMPEG_LIBS) $(SOCKET_LIBS) -o $@
 
 # The decoders of the Mac player, to test them here. THINK C has 16 bits int and 32 bits long:
 # int becomes short, then long becomes int. The assembly is removed.

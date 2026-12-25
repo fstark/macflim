@@ -1,5 +1,8 @@
 #include "common.hpp"
 
+#include "errors.hpp"
+
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 #include <format>
@@ -101,9 +104,31 @@ std::vector<std::string> split(std::string_view s, std::string_view delimiter)
 
 bool bool_from(std::string_view v)
 {
-    if (v == "true")
+    std::string lower(v);
+    std::transform(std::begin(lower), std::end(lower), std::begin(lower), [](unsigned char c) { return tolower(c); });
+    if (lower == "true" || lower == "yes" || lower == "1")
         return true;
-    return false;
+    if (lower == "false" || lower == "no" || lower == "0")
+        return false;
+    throw config_error("Expected 'true' or 'false'", std::string(v));
+}
+
+std::string shell_quote(const std::string &s)
+{
+#ifdef _WIN32
+    //  A file name can't contain a double quote
+    if (s.find('"') != std::string::npos)
+        throw config_error("Invalid character", s);
+    return '"' + s + '"';
+#else
+    std::string result = "'";
+    for (char c : s)
+        if (c == '\'')
+            result += "'\\''";
+        else
+            result += c;
+    return result + "'";
+#endif
 }
 
 bool ends_with(std::string_view value, std::string_view ending)

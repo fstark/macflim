@@ -353,6 +353,8 @@ TEST_CASE("make_codec: known codecs")
 TEST_CASE("make_codec: unknown codec throws")
 {
     CHECK_THROWS(static_cast<void>(make_codec("nonexistent", W, H)));
+    CHECK_THROWS(static_cast<void>(make_codec("lines:count=10", W, H))); //  There is no such parameter
+    CHECK_NOTHROW(static_cast<void>(make_codec("lines:verbose=false", W, H)));
 }
 
 TEST_CASE("lines codec: on screens of more than 64 KB, only uses positions that fit in 16 bits")

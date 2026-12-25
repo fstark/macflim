@@ -3,7 +3,6 @@
 #include "common.hpp"
 #include "profile.hpp"
 
-#include <limits>
 #include <string>
 #include <vector>
 
@@ -19,13 +18,12 @@ struct program_options
     std::string mp4_file = "";
     std::string gif_file = "";
     std::string flim_file = "out.flim";
-    std::string audio_file = "audio.raw";
+    std::string audio_file = "";
     std::string cache_file;
     bool generated_cache = true;
     bool downloaded_file = false;
 
     timestamp_t from_index = 0;
-    timestamp_t to_index = std::numeric_limits<double>::max();
     double duration = 4 * 60 * 60;
     timestamp_t poster_ts = -1;
     int cover_from = -1;

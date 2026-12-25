@@ -85,16 +85,25 @@ TEST_CASE("bool_from - true string")
     CHECK(bool_from("true") == true);
 }
 
-TEST_CASE("bool_from - false by default")
+TEST_CASE("bool_from - other values")
 {
     CHECK(bool_from("false") == false);
-    CHECK(bool_from("") == false);
-    CHECK(bool_from("anything") == false);
-    CHECK(bool_from("True") == false); // case sensitive
-    CHECK(bool_from("TRUE") == false);
-    CHECK(bool_from("1") == false);
-    CHECK(bool_from("yes") == false);
+    CHECK(bool_from("True") == true);
+    CHECK(bool_from("YES") == true);
+    CHECK(bool_from("1") == true);
+    CHECK(bool_from("0") == false);
+    CHECK(bool_from("no") == false);
+    CHECK_THROWS(static_cast<void>(bool_from("")));
+    CHECK_THROWS(static_cast<void>(bool_from("anything")));
 }
+
+#ifndef _WIN32
+TEST_CASE("shell_quote")
+{
+    CHECK(shell_quote("a b") == "'a b'");
+    CHECK(shell_quote("it's; $(rm)") == "'it'\\''s; $(rm)'");
+}
+#endif
 
 TEST_CASE("ends_with - basic suffix")
 {

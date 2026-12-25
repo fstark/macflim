@@ -163,15 +163,20 @@ static void putc(grayscale &img, char c, size_t posx, size_t posy)
 
 void watermark(grayscale &img, const std::string &s)
 {
-    int x = 0;
-    int y = 0;
+    if (img.W() < 24)
+        return;
+    size_t columns = (img.W() - 16) / 8; //  8 pixels free on each side
+    size_t x = 0;
+    size_t y = 0;
     for (auto c : s)
     {
         if (c >= 32)
         {
+            if (y * 8 + 3 + 9 > img.H())
+                return;
             putc(img, c, 8 + x * 8, y * 8 + 3);
             x++;
-            if (x == 62)
+            if (x == columns)
             {
                 x = 0;
                 y++;
@@ -187,7 +192,7 @@ void watermark(grayscale &img, const std::string &s)
 
 using namespace std::string_literals;
 
-void burn_subtitle(grayscale &img, const std::string &sub)
+static void burn_line(grayscale &img, const std::string &sub, size_t y)
 {
     size_t char_width = img.W() / 8;
     auto s = " "s + sub + " "s;
@@ -195,10 +200,25 @@ void burn_subtitle(grayscale &img, const std::string &sub)
 
     size_t l = s.size();
     size_t x = (char_width - l) / 2;
-    size_t y = img.H() - 9 - 3;
 
     for (auto c : s)
         putc(img, c, x++ * 8, y);
+}
+
+void burn_subtitle(grayscale &img, const std::vector<std::string> &lines)
+{
+    constexpr size_t line_height = 9;
+    size_t y = img.H() - 3;
+    for (size_t i = lines.size(); i-- > 0 && y >= line_height;)
+    {
+        y -= line_height;
+        burn_line(img, lines[i], y);
+    }
+}
+
+void burn_subtitle(grayscale &img, const std::string &sub)
+{
+    burn_subtitle(img, std::vector<std::string>{sub});
 }
 
 } // namespace macflim

@@ -129,7 +129,7 @@ TEST_CASE("cmdline: parse_arguments with --codec")
     char arg0[] = "flimmaker";
     char arg1[] = "input.mp4";
     char arg2[] = "--codec";
-    char arg3[] = "z16";
+    char arg3[] = "z32";
     char arg4[] = "--codec";
     char arg5[] = "z32";
     char *argv[] = {arg0, arg1, arg2, arg3, arg4, arg5};
@@ -137,7 +137,7 @@ TEST_CASE("cmdline: parse_arguments with --codec")
     auto opts = parse_arguments(6, argv);
 
     CHECK(opts.user_codec_specs.size() == 2);
-    CHECK(opts.user_codec_specs[0] == "z16");
+    CHECK(opts.user_codec_specs[0] == "z32");
     CHECK(opts.user_codec_specs[1] == "z32");
 }
 
@@ -641,20 +641,35 @@ TEST_CASE("cmdline: --height option")
     CHECK(opts.height == 342);
 }
 
-// Timing tests
-TEST_CASE("cmdline: --to option")
+static program_options parse(std::vector<std::string> args)
 {
-    char arg0[] = "flimmaker";
-    char arg1[] = "input.mp4";
-    char arg2[] = "--to";
-    char arg3[] = "120.5";
-    char *argv[] = {arg0, arg1, arg2, arg3};
-
-    auto opts = parse_arguments(4, argv);
-
-    CHECK(opts.to_index == doctest::Approx(120.5));
+    args.insert(args.begin(), "flimmaker");
+    std::vector<char *> argv;
+    for (auto &arg : args)
+        argv.push_back(arg.data());
+    return parse_arguments(argv.size(), argv.data());
 }
 
+TEST_CASE("cmdline: options keep their value when the profile comes after")
+{
+    auto opts = parse({"in.mp4", "--byterate", "1000", "--silent", "True", "--profile", "plus"});
+    CHECK(opts.custom_profile.byterate() == 1000);
+    CHECK(opts.custom_profile.silent());
+    CHECK(opts.custom_profile.fps_ratio() == 2);
+    CHECK(opts.profile_name == "plus");
+
+    //  Not an option: the text of the watermark
+    CHECK(parse({"in.mp4", "--watermark", "--profile", "--fps", "12"}).profile_name == "se30");
+}
+
+TEST_CASE("cmdline: values that were accepted and did nothing, or worse")
+{
+    CHECK_THROWS_AS(parse({"in.mp4", "--silent", "maybe"}), config_error);
+    CHECK_THROWS_AS(parse({"in.mp4", "--codec", "z16"}), config_error);
+    CHECK_THROWS_AS(parse({"in-%d.pgm", "--to", "24"}), config_error);
+}
+
+// Timing tests
 TEST_CASE("cmdline: --poster option")
 {
     char arg0[] = "flimmaker";
@@ -823,20 +838,20 @@ TEST_CASE("cmdline: --debug option")
     sDebug = false;
 }
 
-TEST_CASE("cmdline: combined --from and --to")
+TEST_CASE("cmdline: combined --from and --duration")
 {
     char arg0[] = "flimmaker";
     char arg1[] = "input.mp4";
     char arg2[] = "--from";
     char arg3[] = "5.5";
-    char arg4[] = "--to";
+    char arg4[] = "--duration";
     char arg5[] = "20.0";
     char *argv[] = {arg0, arg1, arg2, arg3, arg4, arg5};
 
     auto opts = parse_arguments(6, argv);
 
     CHECK(opts.from_index == doctest::Approx(5.5));
-    CHECK(opts.to_index == doctest::Approx(20.0));
+    CHECK(opts.duration == doctest::Approx(20.0));
 }
 
 TEST_CASE("cmdline: --duration option")

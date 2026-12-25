@@ -191,8 +191,8 @@ TEST_CASE("read_grayscale - reads valid PGM file")
     bool success = read_grayscale(img, path);
 
     CHECK(success);
-    CHECK(img.W() == 512); // read_grayscale always creates mac screen size
-    CHECK(img.H() == 342);
+    CHECK(img.W() == 32);
+    CHECK(img.H() == 24);
 
     cleanup(path);
 }
@@ -215,11 +215,7 @@ TEST_CASE("read_grayscale - fails on invalid file format")
     f.close();
 
     grayscale img(512, 342);
-    // May succeed to open but will read garbage
-    // Just verify it doesn't crash
-    bool success = read_grayscale(img, path);
-    // We don't assert on success since the function may or may not detect invalid format
-    (void)success; // Silence unused variable warning
+    CHECK_THROWS(static_cast<void>(read_grayscale(img, path)));
 
     cleanup(path);
 }
@@ -242,9 +238,8 @@ TEST_CASE("read_grayscale and write_grayscale - round trip")
     bool success = read_grayscale(loaded, path);
 
     CHECK(success);
-    // Note: read_grayscale creates mac screen size (512x342)
-    CHECK(loaded.W() == 512);
-    CHECK(loaded.H() == 342);
+    CHECK(loaded.W() == 64);
+    CHECK(loaded.H() == 48);
 
     cleanup(path);
 }
@@ -337,4 +332,33 @@ TEST_CASE("read_grayscale - empty filename handling")
     bool success = read_grayscale(img, "");
 
     CHECK_FALSE(success);
+}
+
+TEST_CASE("read_grayscale - any size, comments, and 16 bits")
+{
+    std::string path = temp_file(".pgm");
+    grayscale img(1, 1);
+
+    std::ofstream(path, std::ios::binary) << "P5 # a comment\n#another 12\n3 2\n# 99\n255\n"
+                                          << "\x01\x40\x80\xc0\xfe\x40";
+    REQUIRE(read_grayscale(img, path));
+    CHECK(img.W() == 3);
+    CHECK(img.H() == 2);
+    CHECK(img.at(1, 0) == doctest::Approx(0x40 / 255.0));
+    CHECK(img.at(0, 1) == doctest::Approx(0xc0 / 255.0));
+
+    std::ofstream(path, std::ios::binary) << "P5\n2 1\n65535\n" << "\x80\x80\x40\x40";
+    REQUIRE(read_grayscale(img, path));
+    CHECK(img.W() == 2);
+    CHECK(img.at(0, 0) == doctest::Approx(0x80 / 255.0));
+    CHECK(img.at(1, 0) == doctest::Approx(0x40 / 255.0));
+
+    for (auto bad :
+         {"P5\n2 2\n255\nabc", "P5\n0 2\n255\n", "P5\n2\n", "P2\n1 1\n255\n1\n", "P5\n99999999999999999999 1\n255\n"})
+    {
+        std::ofstream(path, std::ios::binary) << bad;
+        CHECK_THROWS(static_cast<void>(read_grayscale(img, path)));
+    }
+
+    cleanup(path);
 }

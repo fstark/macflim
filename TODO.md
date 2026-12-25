@@ -1,17 +1,12 @@
 # TODO — Codebase Improvements
 
-## 1. Replace `system()` calls with safer alternatives
-
-`writer.cpp`'s `gif_writer` calls `system(buffer)` with a `sprintf`-built command to invoke ImageMagick `convert` — and it does this *inside a destructor*, which is dangerous (exceptions from `system()` during stack unwinding = undefined behavior). It also uses a hard-coded `/tmp/gif-*.pgm` path, which is fragile and not safe for concurrent runs. Similarly, `flimmaker.cpp` shells out to `yt-dlp`/`youtube-dl` via `system()` with user-provided URLs interpolated via `sprintf`, which is a command injection risk. These should either use `fork`/`exec` (or `popen`) with proper argument lists, or be replaced with library calls where possible.
-
-## 2. Replace hard-coded magic numbers with named constants
+## Replace hard-coded magic numbers with named constants
 
 The codebase has many unexplained numeric literals scattered across files:
 - `512` and `342` (Mac screen dimensions) appear in `ffmpeg_reader.cpp`, `filesystem_reader.cpp`, and elsewhere, but are never defined as constants
 - `735` in `writer.cpp` is the number of audio samples per video frame (22257 Hz ÷ 30.27 fps) but reads as a mystery number
 - `1500` in `writer.cpp` is a pts increment tied to the time base — unclear without a comment
 - `370` in `flimcompressor.hpp` is the sound frame payload size — domain knowledge baked into a literal
-- `15` in `grayscale.cpp` is a hard-coded PGM header size that will break on any PGM file with a different header layout
 
 Defining these as named constants (e.g. `constexpr size_t kMacScreenW = 512`) in a shared header would make the code self-documenting and ensure consistency when the same value is used in multiple places.
 
@@ -28,5 +23,4 @@ Done: `make release` builds only `flimmaker`; `macsrc/` and `MacFlim Source Code
 - **Playback controls read at interrupt time (#34)**: done, to test on hardware with a heavy flim (one that stalls): a short press of Esc, Space, Tab or Return must act at once, even during a disk read; Space must also resume on every playback path. Mini MacFlim and the XCMD: Esc, Q or the mouse stop. Checked in maxivmac at real speed with real key presses on the Sound Driver, Plus VBL sound and silent VBL paths, and Mini MacFlim on the Plus (including a key pressed between two loops).
 - **Mini MacFlim under System 7**: with its 512K partition it can't allocate its buffers (2.1.0 too). Fine for its 128K/512K System 6 target? Check, or raise the partition.
 - **`tests/run_tests.sh` has no `macos-arm64` reference**, so on Apple Silicon it is only a smoke test (`make test-reference`).
-- **`flimmaker` only reads yuv420p video** (GIFs, for instance, must be converted first). It now says so instead of crashing.
 - **Cleanup:** `NOTES.md` and the last line of `doit.sh` hold machine-specific paths; `release/README.md` still uses v2.0.19 as the tag example.

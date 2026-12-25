@@ -346,4 +346,24 @@ TEST_CASE("packzmap - size accounting correctness")
     }
 }
 
+TEST_CASE("packzmap::clear - the size is right at both ends")
+{
+    //  Every pattern of 5 elements, clearing each one: same size as a map without it
+    for (int pattern = 0; pattern != 32; pattern++)
+        for (size_t cleared = 0; cleared != 5; cleared++)
+        {
+            packzmap map{5, 4, 4};
+            for (size_t i = 0; i != 5; i++)
+                if (pattern & (1 << i))
+                    map.set(i);
+            map.clear(cleared);
+
+            size_t expected = 4; //  End marker
+            for (size_t i = 0; i != 5; i++)
+                if (map.mask()[i])
+                    expected += (i == 0 || !map.mask()[i - 1]) ? 8 : 4;
+            CHECK(map.size() == expected);
+        }
+}
+
 } // namespace macflim

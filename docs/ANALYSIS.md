@@ -54,7 +54,7 @@ IDs (`E5`, `S1`...) are only for reference in this file.
 
 ### Medium
 
-**E5. Black isn't black, and white isn't white [run].** `grayscale::set_luma` (`grayscale.hpp:70`) divides luma by 255, but videos normally store black as 16 and white as 235 (limited range). Black is read as 6% and white as 92%, and dithering turns that into dots. The gamma of the profiles (1.6) hides most of it in blacks and makes whites worse. Measured on plain black and white videos, in the centre of the screen:
+**E5. Black isn't black, and white isn't white [run].** `grayscale::set_luma` divides luma by 255, but videos normally store black as 16 and white as 235 (limited range). Black is read as 6% and white as 92%, and dithering turns that into dots. The gamma of the profiles (1.6) hides most of it in blacks and makes whites worse. Measured on plain black and white videos, in the centre of the screen:
 
 | Profile | White dots in black | Black dots in white |
 |---|---|---|
@@ -63,35 +63,12 @@ IDs (`E5`, `S1`...) are only for reference in this file.
 | `performer`, `se30`, `perfect` | 0.7 to 1.2% | 12% |
 | `portable`, `se` | 0% | 12% |
 
-Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is full (`AVCOL_RANGE_JPEG`). This makes every flim a little more contrasted, so the profiles, tuned by eye, need another look. Until then, `k6.3w9.2` at the start of `--filters` does the same thing. The `k` filter seems to have been written for this (its comment says "1/16 -> 0"), but its default value is broken (see Filters, below).
-
-**E6. PGM input [run].**
-
-- Images numbered from 1, as the code comment says, give "no input images": the default start is 0.
-- `--from 1` alone gives no image either: the default `--to` is the largest double, converted to `size_t` (undefined), and then `from + count` overflows. `--from 1 --to 24` works.
-- `--audio` is accepted, documented and ignored.
-- `--from` and `--to` are parsed as seconds but used as an image number and a count. `--duration` is ignored [read].
-- Only 512x342 with a header of exactly 15 bytes [read].
-
-**E7. Variable frame rate videos [read].** The reader uses `r_frame_rate` and counts images, ignoring timestamps. Phone and screen recordings will drift from the sound. Use the timestamps.
-
-**E8. Sound reading [read].** `ffmpeg_reader.cpp:132`: scaling from minimum and maximum moves silence away from 128 when the sound isn't symmetrical, and divides by zero on constant sound. It is undefined with no data. Resampling takes the nearest sample without a low-pass filter, which adds aliasing (#44 asked about a filter). `swresample` would replace this code.
-
-**E9. mp4 preview sound [read].** `writer.cpp:172`: on `EAGAIN`, the rest of the samples is lost. The sound encoder isn't flushed at the end, so the last sounds are missing.
+Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is full (`AVCOL_RANGE_JPEG`). This makes every flim a little more contrasted, so the profiles, tuned by eye, need another look. Until then, `k6.3w9.2` at the start of `--filters` does the same thing. Formats other than 8 bits YUV are converted to limited range first (`luma_frame` in `ffmpeg_reader.cpp`), so they have the same problem.
 
 ### Low
 
-- **Budget [run]:** a frame can exceed its byte budget, by at most 8 bytes (0.5%) in 25 frames of 600 with `plus`. `pack()` counts 2 bytes for a z32 header that takes 4. Harmless today.
-- **`--codec z16` [read]** is accepted, but the Mac player ignores z16: wrong pictures. Remove it from the options.
-- **`lines:count=N` [read]** is in every profile and does nothing. Unknown codec parameters are silently accepted.
-- **Filters [read]:** `k` and `w` have a default of 1/16, then divided by 100 (`grayscale.cpp:441`, `:227`). 6.25 was probably intended, so without a number they do almost nothing. `q1` divides by zero.
-- **Options [run]:** `--silent True` means false, as does anything except `true`. `--byterate 1000 --profile plus` gives 1500: the profile erases the options before it. Apply the profile first, or refuse.
-- **`packzmap::clear` [read]** is wrong for `n` of 0 and 1.
-- **GIF [read]:** fixed names in `/tmp`, so two runs collide. The first file is left behind. `convert` gets the file name in quotes through `system()`: a `'` in the name breaks it, or runs a command. The same applies to the URL and cache name in `flimmaker.cpp:157`.
-- **Subtitles [read]:** only the first line is drawn (`subtitle_burner.hpp:34`). `reverse` is parsed and unused. An SRT starting with a byte order mark isn't handled.
-- **Video formats [read]:** only yuv420p. `swscale` to GRAY8 would accept everything.
-- **Seeking in the source [read]:** `AVSEEK_FLAG_ANY` can start on an image that can't be decoded alone.
-- **Watermark [read]** wraps at 62 characters whatever the width: assert on narrow flims.
+- **Budget [run]:** a frame can exceed its byte budget, by at most 8 bytes (0.5%) in 25 frames of 600 with `plus`. `pack()` counts 2 bytes for a z32 header that takes 4. Harmless today, and fixing it changes every flim slightly: do it with E5.
+- **Subtitles [read]:** `reverse` (text between square brackets) is read and unused. Only ASCII is drawn: accented letters give wrong characters.
 
 ## Simplifications
 
@@ -105,7 +82,7 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 ## Improvements
 
 - **Memory [run].** About 7 MB per second of video with `plus` (143 MB for 10 s, 212 MB for 20 s), so roughly 1.7 GB for 4 minutes by extrapolation. Each `frame` keeps its `target` and `result` bitmaps to the end, and `result.frames = pass.frames()` (`encode_images.cpp:78`, `:134`) copies everything. First step: move instead of copying. Then give frames to the writers as they are made and drop the bitmaps.
-- **Tests.** The 521 unit tests pass. What they lack, given the defects above: complete runs with odd videos (120 fps, limited range, variable rate, very large), and a comparison of the encoder's screen with a decoded file. The two x86_64 references in `tests/` are older than 2.1.0 and no longer match: make them again (`make test-reference`). Since `-ffp-contract=off`, one reference may be enough for all platforms (not tested on x86).
+- **Tests.** There are no complete runs with odd videos (variable rate, limited range, very large): only their parts are tested. A comparison of the encoder's screen with a decoded file is missing too. The two x86_64 references in `tests/` are older than 2.1.0 and no longer match: make them again (`make test-reference`). Since `-ffp-contract=off`, one reference may be enough for all platforms (not tested on x86).
 - The macOS and x86 CI workflows only run by hand, so `flimmaker` isn't built on macOS for pull requests, and nobody noticed that the references were out of date.
 
 ---
