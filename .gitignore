@@ -56,3 +56,10 @@ MacFlimData.dsk
 
 # Output of release/build-maxivmac.sh
 release/build/
+
+# Test videos and their flims (sources are listed in samples/README.md)
+samples/**/*.mp4
+samples/**/*.mkv
+samples/**/*.mov
+samples/**/*.webm
+samples/**/*.flim
