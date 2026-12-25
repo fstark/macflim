@@ -228,6 +228,17 @@ TEST_CASE("flim - find_component_data")
     }
 }
 
+TEST_CASE("flim - an empty component is absent")
+{
+    flim fl;
+    fl.add_component(component_type::initial, {});
+    fl.add_component(component_type::seek, {});
+    CHECK(fl.component_count() == 2);
+    CHECK(fl.find_component_data(component_type::initial) == nullptr);
+    CHECK(fl.find_component_data(component_type::seek) == nullptr);
+    CHECK_FALSE(fl.initial_type().has_value());
+}
+
 TEST_CASE("flim - add poster and initial framebuffers")
 {
     SUBCASE("add poster")

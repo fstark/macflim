@@ -39,8 +39,6 @@ struct AccessItem
 //	An opened flim
 //	-------------------------------------------------------------------
 
-#define MAX_STREAMS 10
-
 typedef enum
 {
 	kFlimStreamInfo = 0,
@@ -49,6 +47,8 @@ typedef enum
 	kFlimStreamPoster = 3,
 	kFlimStreamInitial = 4,
 	kFlimStreamSeek = 5,
+
+	kFlimStreamCount,		//	Number of types we know
 	
 	kFlimStreamDummy = 256	//	To make sure the compiler uses a short to store the enum
 }	eFlimStreamType;
@@ -72,7 +72,7 @@ struct FlimRec
 	short version;		//	offset : 1024
 	short streamCount;	//	offset : 1026
 
-	struct FlimStream streams[MAX_STREAMS];
+	struct FlimStream streams[kFlimStreamCount];	//	By type. Size 0: not in the flim
 	
 	Size streamOffset;	//	The offset to the end of streams table
 	
@@ -204,31 +204,38 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 		return NULL;
 	}
 
-		//	Check stream count
-	if (flim->streamCount>MAX_STREAMS)
+		//	Read streams, and place them by type. We ignore the types we
+		//	don't know. An empty stream is the same as no stream
+	for (i=0;i!=kFlimStreamCount;i++)
+		flim->streams[i].size = 0;
+
+	for (i=0;i<flim->streamCount;i++)
 	{
-		ParamText( "\pError", "\pFile has too many streams (max 10)", "", "" );
+		struct FlimStream stream;
+		short type;
+
+		read_size = sizeof( stream );
+		if (FSRead( fRefNum, &read_size, &stream )!=noErr)
+			break;		//	Truncated: a stream we need will be missing
+
+		type = stream.type;
+		if (type>=0 && type<kFlimStreamCount && flim->streams[type].size==0)
+			flim->streams[type] = stream;
+	}
+
+		//	The others are optional
+	if (flim->streams[kFlimStreamInfo].size==0
+		|| flim->streams[kFlimStreamFlim].size==0
+		|| flim->streams[kFlimStreamToc].size==0)
+	{
+		ParamText( "\pError", "\pFile is incomplete (no info, movie or table of contents)", "", "" );
 		UtilModalDialog( kDLOGErrorNonFatal );
 		FlimDispos( flim );
 		return NULL;
 	}
 
-		//	Read streams
-	read_size = flim->streamCount*sizeof(struct FlimStream);
-	FSRead( fRefNum, &read_size, flim->streams );
-
-		//	Checks streams are correct according to current spec
-	for (i=0;i!=flim->streamCount;i++)
-		if (flim->streams[i].type!=i)
-		{
-			ParamText( "\pError", "\pFile streams are not ordered correctly", "", "" );
-			UtilModalDialog( kDLOGErrorNonFatal );
-			FlimDispos( flim );
-			return NULL;
-		}
-
 		//	This is how the stream offsets points to
-	flim->streamOffset = 1024 + 2 + 2 + read_size;
+	flim->streamOffset = 1024 + 2 + 2 + flim->streamCount*(long)sizeof( struct FlimStream );
 
 		//	Read info
 	{
@@ -486,9 +493,6 @@ struct FlimInfo *FlimGetInfo( FlimPtr flim )
 
 Boolean FlimHasInitialFrame( FlimPtr flim )
 {
-	if (flim->streamCount <= kFlimStreamInitial)
-		return FALSE;
-
 	return flim->streams[kFlimStreamInitial].size >= 6;
 }
 
@@ -585,9 +589,6 @@ int FlimSeekFrame( FlimPtr flim, long frame, short *skip )
 
 Boolean FlimHasSeekPoints( FlimPtr flim )
 {
-	if (flim->streamCount <= kFlimStreamSeek)
-		return FALSE;
-
 	return flim->streams[kFlimStreamSeek].size >= 8;
 }
 
@@ -749,7 +750,7 @@ PicHandle FlimCreatePoster( FlimPtr flim )
 	PicHandle posterHandle;
 	Size i;
 
-	if (flim->streamCount>kFlimStreamPoster && flim->streams[kFlimStreamPoster].size>=kPosterSize)
+	if (flim->streams[kFlimStreamPoster].size>=kPosterSize)
 		poster = FlimReadStreamNewPtr( flim, kFlimStreamPoster );
 	else
 	{		//	No poster: white
