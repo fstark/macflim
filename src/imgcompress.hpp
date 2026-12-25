@@ -392,22 +392,17 @@ class packzmap
         if (!mask_[n])
             return size();
 
-        // if (n==0 && mask_[1])
-        //     std::clog << "WEIRD CLEAR @0\n";
-        // if (n==N_-1 && mask_[N_-2])
-        //     std::clog << "WEIRD CLEAR @N_-1\n";
-
         mask_[n] = false;
         //  by default, removes one data, but adds a header
         byte_size_ += header_cost_;
         byte_size_ -= elem_cost_;
 
-        //  Collapses with next if previous empty (don't add header)
-        if (n > 1 && !mask_[n - 1])
+        //  Nothing before: the run was starting here (don't add header)
+        if (n == 0 || !mask_[n - 1])
             byte_size_ -= header_cost_;
 
-        //  Collapses with previous if next empty (don't add header)
-        if (n < N_ - 1 && !mask_[n + 1])
+        //  Nothing after: the run was ending here (don't add header)
+        if (n == N_ - 1 || !mask_[n + 1])
             byte_size_ -= header_cost_;
         //  If both, we removes both header and data
 

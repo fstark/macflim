@@ -90,7 +90,8 @@ static constexpr codec_entry codec_table[] = {
                 std::string pvalue = "";
                 if (v.size() > 1)
                     pvalue = v[1];
-                spec.coder->set_parameter(pname, pvalue);
+                if (!pname.empty() && !spec.coder->set_parameter(pname, pvalue))
+                    throw config_error(std::format("Unknown parameter for the codec '{}'", name), pname);
             }
 
             return spec;

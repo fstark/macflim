@@ -45,6 +45,9 @@ std::vector<std::string> split(std::string_view s, std::string_view delimiter);
 /// Boolean from string
 [[nodiscard]] bool bool_from(std::string_view v);
 
+/// Quotes a string for the command line of system()
+[[nodiscard]] std::string shell_quote(const std::string &s);
+
 /// Check if string ends with suffix
 [[nodiscard]] bool ends_with(std::string_view value, std::string_view ending);
 

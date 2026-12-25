@@ -1,8 +1,10 @@
 #include "../filesystem_reader.hpp"
 
 #include "../doctest.h"
+#include "../errors.hpp"
 
 #include <filesystem>
+#include <fstream>
 
 namespace macflim
 {
@@ -34,9 +36,7 @@ TEST_CASE("filesystem_reader - reads single frame")
     std::string filename = simplesprintf(pattern, 0);
     write_grayscale(filename, img);
 
-    // Create reader (function expects non-const references)
-    std::string audio_path = "";
-    auto reader = make_filesystem_reader(pattern, 24.0, audio_path, 0, 1);
+    auto reader = make_filesystem_reader(pattern, 24.0, 0, 1);
 
     // Should return frame rate
     CHECK(reader->frame_rate() == 24.0);
@@ -72,9 +72,7 @@ TEST_CASE("filesystem_reader - reads multiple frames")
         write_grayscale(filename, img);
     }
 
-    // Create reader
-    std::string audio_path = "";
-    auto reader = make_filesystem_reader(pattern, 30.0, audio_path, 0, frame_count);
+    auto reader = make_filesystem_reader(pattern, 30.0, 0, frame_count);
 
     CHECK(reader->frame_rate() == 30.0);
 
@@ -110,9 +108,7 @@ TEST_CASE("filesystem_reader - reads from offset")
         write_grayscale(filename, img);
     }
 
-    // Read only frames 5, 6, 7
-    std::string audio_path = "";
-    auto reader = make_filesystem_reader(pattern, 15.0, audio_path, from_frame, count);
+    auto reader = make_filesystem_reader(pattern, 15.0, from_frame, count);
 
     // Should read exactly 3 frames
     for (size_t i = 0; i < count; i++)
@@ -140,9 +136,7 @@ TEST_CASE("filesystem_reader - handles missing file")
     write_grayscale(filename0, img);
     write_grayscale(filename2, img);
 
-    // Try to read 3 frames (0, 1, 2) - should fail at frame 1
-    std::string audio_path = "";
-    auto reader = make_filesystem_reader(pattern, 24.0, audio_path, 0, 3);
+    auto reader = make_filesystem_reader(pattern, 24.0, 0, 3);
 
     // Frame 0 should work
     auto frame0 = reader->next();
@@ -163,8 +157,7 @@ TEST_CASE("filesystem_reader - handles missing file")
 TEST_CASE("filesystem_reader - handles nonexistent first file")
 {
     std::string pattern = "nonexistent_pattern_%04d.pgm";
-    std::string audio_path = "";
-    auto reader = make_filesystem_reader(pattern, 24.0, audio_path, 0, 5);
+    auto reader = make_filesystem_reader(pattern, 24.0, 0, 5);
 
     // First call should fail and return nullptr
     auto frame = reader->next();
@@ -186,22 +179,19 @@ TEST_CASE("filesystem_reader - different frame rates")
 
     SUBCASE("Low frame rate")
     {
-        std::string audio_path = "";
-        auto reader = make_filesystem_reader(pattern, 10.0, audio_path, 0, 1);
+        auto reader = make_filesystem_reader(pattern, 10.0, 0, 1);
         CHECK(reader->frame_rate() == 10.0);
     }
 
     SUBCASE("High frame rate")
     {
-        std::string audio_path = "";
-        auto reader = make_filesystem_reader(pattern, 60.0, audio_path, 0, 1);
+        auto reader = make_filesystem_reader(pattern, 60.0, 0, 1);
         CHECK(reader->frame_rate() == 60.0);
     }
 
     SUBCASE("Standard 24 fps")
     {
-        std::string audio_path = "";
-        auto reader = make_filesystem_reader(pattern, 24.0, audio_path, 0, 1);
+        auto reader = make_filesystem_reader(pattern, 24.0, 0, 1);
         CHECK(reader->frame_rate() == 24.0);
     }
 
@@ -217,9 +207,7 @@ TEST_CASE("filesystem_reader - zero count")
     std::string filename = simplesprintf(pattern, 0);
     write_grayscale(filename, img);
 
-    // Create reader with count=0
-    std::string audio_path = "";
-    auto reader = make_filesystem_reader(pattern, 24.0, audio_path, 0, 0);
+    auto reader = make_filesystem_reader(pattern, 24.0, 0, 0);
 
     // Should immediately return nullptr
     auto frame = reader->next();
@@ -237,8 +225,7 @@ TEST_CASE("filesystem_reader - next_sound returns nullptr")
     std::string filename = simplesprintf(pattern, 0);
     write_grayscale(filename, img);
 
-    std::string audio_path = "test_audio.raw"; // Audio not actually implemented
-    auto reader = make_filesystem_reader(pattern, 24.0, audio_path, 0, 1);
+    auto reader = make_filesystem_reader(pattern, 24.0, 0, 1);
 
     // next_sound() should return nullptr (not implemented)
     auto sound = reader->next_sound();
@@ -264,8 +251,7 @@ TEST_CASE("filesystem_reader - pattern with different digit counts")
         std::string filename = simplesprintf(pattern, 0);
         write_grayscale(filename, img);
 
-        std::string audio_path = "";
-        auto reader = make_filesystem_reader(pattern, 24.0, audio_path, 0, 1);
+        auto reader = make_filesystem_reader(pattern, 24.0, 0, 1);
 
         auto frame = reader->next();
         CHECK(frame != nullptr);
@@ -288,9 +274,7 @@ TEST_CASE("filesystem_reader - large frame count")
         write_grayscale(filename, img);
     }
 
-    // Read all of them
-    std::string audio_path = "";
-    auto reader = make_filesystem_reader(pattern, 24.0, audio_path, 0, large_count);
+    auto reader = make_filesystem_reader(pattern, 24.0, 0, large_count);
 
     size_t read_count = 0;
     while (auto frame = reader->next())
@@ -303,6 +287,57 @@ TEST_CASE("filesystem_reader - large frame count")
     CHECK(read_count == large_count);
 
     cleanup_files(pattern, large_count);
+}
+
+TEST_CASE("first_image_index - images can start at 0 or 1")
+{
+    std::string pattern = temp_pattern();
+    grayscale img(32, 16);
+
+    CHECK_THROWS_AS(static_cast<void>(first_image_index(pattern)), io_error);
+    write_grayscale(simplesprintf(pattern, 1), img);
+    CHECK(first_image_index(pattern) == 1);
+    write_grayscale(simplesprintf(pattern, 0), img);
+    CHECK(first_image_index(pattern) == 0);
+
+    //  The same image for ever
+    CHECK_THROWS_AS(static_cast<void>(first_image_index("image.pgm")), config_error);
+
+    cleanup_files(pattern, 2);
+}
+
+TEST_CASE("filesystem_reader - a damaged image is an error, not the end")
+{
+    std::string pattern = temp_pattern();
+    std::ofstream(simplesprintf(pattern, 0)) << "P5\n512 342\n255\nshort";
+    auto reader = make_filesystem_reader(pattern, 24.0, 0, 10);
+    CHECK_THROWS_AS(static_cast<void>(reader->next()), io_error);
+    cleanup_files(pattern, 1);
+}
+
+TEST_CASE("read_raw_sound - from, duration, and silence at the end")
+{
+    std::string path = "test_raw_sound.raw";
+    {
+        std::ofstream f(path, std::ios::binary);
+        for (int i = 0; i != 370 * 3 + 100; i++) //  3 ticks and a bit
+            f.put(static_cast<char>(10 + i / 370));
+    }
+
+    auto all = read_raw_sound(path, 0, 1000);
+    REQUIRE(all.size() == 4);
+    CHECK(all[0].at(0) == 10);
+    CHECK(all[2].at(369) == 12);
+    CHECK(all[3].at(99) == 13);
+    CHECK(all[3].at(100) == 128);
+
+    auto part = read_raw_sound(path, 1 / 60.0, 1 / 60.0);
+    REQUIRE(part.size() == 1);
+    CHECK(part[0].at(0) == 11);
+
+    CHECK(read_raw_sound(path, 10, 10).empty());
+    std::filesystem::remove(path);
+    CHECK_THROWS(static_cast<void>(read_raw_sound(path, 0, 1)));
 }
 
 } // namespace macflim

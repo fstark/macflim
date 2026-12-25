@@ -4,6 +4,7 @@
 #include "errors.hpp"
 #include "file_handle.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <format>
 #include <iostream>
@@ -413,15 +414,17 @@ grayscale filter(const grayscale &from, filter_type filter, double arg = 0)
     case filter_type::zoom_in:
         return zoom_in(from, arg ? arg : 32);
     case filter_type::quantize16:
+        if (arg && arg < 2)
+            throw config_error("Quantize filter needs at least 2 levels", std::to_string((int)arg));
         return quantize(from, arg ? arg : 17);
     case filter_type::flip:
         return flip(from);
     case filter_type::invert:
         return invert(from);
     case filter_type::black:
-        return black(from, arg ? arg : 1 / 16.0);
+        return black(from, arg ? arg : 6.25); //  1/16, in percent
     case filter_type::white:
-        return white(from, arg ? arg : 1 / 16.0);
+        return white(from, arg ? arg : 6.25);
     case filter_type::debug:
         return debug_filter(from);
     }
@@ -475,7 +478,7 @@ grayscale filter(const grayscale &from, const char *filters)
 }
 
 //  ------------------------------------------------------------------
-//  Reads an grayscale from a grayscale PGM file of the right size
+//  Reads an grayscale from a binary PGM file
 //  ------------------------------------------------------------------
 inline int correct(int v)
 {
@@ -486,11 +489,30 @@ inline int correct(int v)
     return v;
 }
 
+//  Next number of the header. There can be comments, from # to the end of the line
+static size_t read_pgm_number(FILE *f, std::string_view file)
+{
+    int c = fgetc(f);
+    while (isspace(c) || c == '#')
+    {
+        if (c == '#')
+            while (c != '\n' && c != EOF)
+                c = fgetc(f);
+        c = fgetc(f);
+    }
+
+    size_t n = 0;
+    if (!isdigit(c))
+        throw io_error("Invalid pgm file", std::string(file));
+    for (; isdigit(c) && n < 100'000; c = fgetc(f))
+        n = n * 10 + (c - '0');
+    if (!isspace(c)) //  The one after the last number is part of the header
+        throw io_error("Invalid pgm file", std::string(file));
+    return n;
+}
+
 bool read_grayscale(grayscale &result, std::string_view file)
 {
-    grayscale image(constants::mac_screen_width, constants::mac_screen_height);
-    fill(image, 0);
-
     file_handle f;
     try
     {
@@ -501,13 +523,26 @@ bool read_grayscale(grayscale &result, std::string_view file)
         return false;
     }
 
-    for (int i = 0; i != 15; i++)
-        fgetc(f.get());
+    if (fgetc(f.get()) != 'P' || fgetc(f.get()) != '5')
+        throw io_error("Not a binary (P5) pgm file", std::string(file));
+    size_t W = read_pgm_number(f.get(), file);
+    size_t H = read_pgm_number(f.get(), file);
+    size_t max = read_pgm_number(f.get(), file);
+    if (W == 0 || H == 0 || W > 10'000 || H > 10'000 || max == 0 || max > 65535)
+        throw io_error("Invalid size in pgm file", std::string(file));
 
-    for (size_t y = 0; y != image.H(); y++)
-        for (size_t x = 0; x != image.W(); x++)
-        { // img[x][y] = ((int)(fgetc(f)/255.0*16))/16.0;
-            image.at(x, y) = correct(fgetc(f.get())) / static_cast<double>(constants::pixel_max);
+    grayscale image(W, H);
+    for (size_t y = 0; y != H; y++)
+        for (size_t x = 0; x != W; x++)
+        {
+            int v = fgetc(f.get());
+            if (max > 255) //  2 bytes per pixel
+                v = v * 256 + fgetc(f.get());
+            if (feof(f.get()))
+                throw io_error("Incomplete pgm file", std::string(file));
+            if (max != constants::pixel_max)
+                v = v * constants::pixel_max / static_cast<int>(max);
+            image.at(x, y) = correct(v) / static_cast<double>(constants::pixel_max);
         }
 
     result = image;

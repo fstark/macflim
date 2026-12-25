@@ -101,7 +101,7 @@ std::string encoding_profile::description() const
     {
         cmd << " --error-stability " << stability_;
         cmd << " --error-algorithm " << error_algorithm_;
-        cmd << " --error-bidi " << error_bidi_;
+        cmd << " --error-bidi " << (error_bidi_ ? "true" : "false");
         cmd << " --error-bleed " << error_bleed_;
     }
     cmd << " --filters " << filters_;

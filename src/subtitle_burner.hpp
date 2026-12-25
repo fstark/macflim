@@ -21,25 +21,11 @@ class subtitle_burner
     //  Burn the subtitle for time into the image
     void burn_into(grayscale &img, double time)
     {
-        if (current_index_ < subtitles_.size())
-        {
-            const auto &current_subtitle = subtitles_[current_index_];
+        while (current_index_ < subtitles_.size() && time >= subtitles_[current_index_].stop)
+            current_index_++;
 
-            if (time >= current_subtitle.start)
-            {
-                if (time < current_subtitle.stop)
-                {
-                    if (!current_subtitle.text.empty())
-                    {
-                        burn_subtitle(img, current_subtitle.text.front());
-                    }
-                }
-                else
-                {
-                    current_index_++; // Move to next subtitle
-                }
-            }
-        }
+        if (current_index_ < subtitles_.size() && time >= subtitles_[current_index_].start)
+            burn_subtitle(img, subtitles_[current_index_].text);
     }
 };
 

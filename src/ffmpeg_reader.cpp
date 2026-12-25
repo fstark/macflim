@@ -2,7 +2,10 @@
 
 #include "errors.hpp"
 
-#include <array>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <format>
 #include <optional>
 
@@ -10,9 +13,11 @@ extern "C"
 {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
-#include <libavutil/imgutils.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/samplefmt.h>
-#include <libavutil/timestamp.h>
+#include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
 }
 
 namespace macflim
@@ -58,10 +63,59 @@ struct AVPacketDeleter
     }
 };
 
+struct SwsContextDeleter
+{
+    void operator()(SwsContext *ctx) const
+    {
+        sws_freeContext(ctx);
+    }
+};
+
+struct SwrContextDeleter
+{
+    void operator()(SwrContext *ctx) const
+    {
+        swr_free(&ctx);
+    }
+};
+
 using AVFormatContextPtr = std::unique_ptr<AVFormatContext, AVFormatContextDeleter>;
 using AVCodecContextPtr = std::unique_ptr<AVCodecContext, AVCodecContextDeleter>;
 using AVFramePtr = std::unique_ptr<AVFrame, AVFrameDeleter>;
 using AVPacketPtr = std::unique_ptr<AVPacket, AVPacketDeleter>;
+using SwsContextPtr = std::unique_ptr<SwsContext, SwsContextDeleter>;
+using SwrContextPtr = std::unique_ptr<SwrContext, SwrContextDeleter>;
+
+/// The time of the first image or sound of the file, in seconds. Most files start at 0, but some
+/// don't (MPEG-TS): --from counts from the start of the file, whatever its timestamps are.
+double start_time(const AVFormatContext *ctx)
+{
+    if (ctx->start_time == AV_NOPTS_VALUE || ctx->start_time < 0)
+        return 0;
+    return ctx->start_time / static_cast<double>(AV_TIME_BASE);
+}
+
+/// Moves to a key image before 'from', so everything can be decoded from there
+void seek_before(AVFormatContext *ctx, timestamp_t from, const std::string &movie_path)
+{
+    double seconds = from - 10;
+    if (seconds <= 0)
+        return; //  Just opened: we're at the start
+
+    int64_t to = (start_time(ctx) + seconds) * AV_TIME_BASE;
+    int ret = avformat_seek_file(ctx, -1, INT64_MIN, to, to, 0);
+    if (ret < 0)
+        throw ffmpeg_error("Cannot seek in file", ret, movie_path);
+}
+
+int64_t frame_duration(const AVFrame *frame)
+{
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 30, 100)
+    return frame->duration;
+#else
+    return frame->pkt_duration;
+#endif
+}
 } // namespace
 
 float audio_sample_as_float(const AVFrame *frame, int channel, int index)
@@ -92,24 +146,77 @@ float audio_sample_as_float(const AVFrame *frame, int channel, int index)
     }
 }
 
-/// This stores a sound buffer and transform it into a suitable format for flims
+/// Changes the sample rate. Unlike picking the nearest samples, it removes the sounds too high for
+/// the new rate, which would come back as noise.
+static std::vector<float> resample(const std::vector<float> &samples, int from_rate, int to_rate)
+{
+    if (from_rate == to_rate || samples.empty())
+        return samples;
+
+    AVChannelLayout mono = AV_CHANNEL_LAYOUT_MONO;
+    SwrContext *raw_ctx = nullptr;
+    int ret = swr_alloc_set_opts2(&raw_ctx, &mono, AV_SAMPLE_FMT_FLT, to_rate, &mono, AV_SAMPLE_FMT_FLT, from_rate, 0,
+                                  nullptr);
+    SwrContextPtr ctx(raw_ctx);
+    if (ret < 0)
+        throw ffmpeg_error("Cannot convert the sound", ret);
+    ret = swr_init(ctx.get());
+    if (ret < 0)
+        throw ffmpeg_error("Cannot convert the sound", ret);
+
+    std::vector<float> result;
+    std::vector<float> buffer(65536);
+    auto convert = [&](const float *in, int count)
+    {
+        auto *in_data = reinterpret_cast<const uint8_t *>(in);
+        auto *out_data = reinterpret_cast<uint8_t *>(buffer.data());
+        int converted = swr_convert(ctx.get(), &out_data, buffer.size(), in ? &in_data : nullptr, count);
+        if (converted < 0)
+            throw ffmpeg_error("Cannot convert the sound", converted);
+        result.insert(std::end(result), std::begin(buffer), std::begin(buffer) + converted);
+        return converted;
+    };
+
+    constexpr size_t chunk = 16384;
+    for (size_t i = 0; i < samples.size(); i += chunk)
+        convert(samples.data() + i, std::min(chunk, samples.size() - i));
+    while (convert(nullptr, 0) > 0) //  What the converter still holds
+        ;
+
+    //  The filter's tail goes a bit further than the sound
+    size_t expected = std::ceil(samples.size() * static_cast<double>(to_rate) / from_rate);
+    result.resize(std::min(result.size(), expected));
+    return result;
+}
+
+std::vector<sound_frame_t> mac_sound_from(const std::vector<float> &samples, int sample_rate)
+{
+    auto sound = resample(samples, sample_rate, sound_frame_t::size * constants::ticks_per_second);
+
+    //  As loud as possible. Silence stays in the middle, even when the sound isn't symmetrical
+    float peak = 0;
+    for (auto v : sound)
+        peak = std::max(peak, std::abs(v));
+
+    std::vector<sound_frame_t> result((sound.size() + sound_frame_t::size - 1) / sound_frame_t::size);
+    if (peak > 0)
+        for (size_t i = 0; i != sound.size(); i++)
+            result[i / sound_frame_t::size].at(i % sound_frame_t::size) = 128 + std::lround(sound[i] / peak * 127);
+    return result;
+}
+
+/// This stores a mono sound, as it is decoded
 class sound_buffer
 {
     std::vector<float> data_;
-    size_t sample_rate_ = 0; //  # of samples per second
-    float min_sample_;
-    float max_sample_;
+    int sample_rate_; //  # of samples per second
 
   public:
-    explicit sound_buffer(size_t sample_rate) : sample_rate_{sample_rate} {}
+    explicit sound_buffer(int sample_rate) : sample_rate_{sample_rate} {}
 
-    void append_silence(float duration)
+    void append_silence(double duration)
     {
-        size_t sample_count = sample_rate_ * duration;
-        for (size_t i = 0; i != sample_count; i++)
-        {
-            data_.push_back(0);
-        }
+        data_.insert(std::end(data_), static_cast<size_t>(sample_rate_ * duration), 0);
     }
 
     //  Mixes all channels of a decoded frame down to mono
@@ -120,119 +227,198 @@ class sound_buffer
         {
             float v = 0;
             for (int j = 0; j != channels; j++)
-            {
                 v += audio_sample_as_float(frame, j, i);
-            }
             data_.push_back(v / channels);
         }
     }
 
-    void process()
+    [[nodiscard]] std::vector<sound_frame_t> mac_sound() const
     {
-        min_sample_ = *std::min_element(std::begin(data_), std::end(data_));
-        max_sample_ = *std::max_element(std::begin(data_), std::end(data_));
-    }
-
-    std::unique_ptr<sound_frame_t> extract(size_t frame)
-    {
-        double t = frame / 60.0; //  Time in seconds
-        size_t start = t * sample_rate_;
-
-        if (start >= data_.size())
-        {
-            return nullptr;
-        }
-
-        auto fr = std::make_unique<sound_frame_t>();
-
-        for (int i = 0; i != sound_frame_t::size; i++)
-        {
-            size_t index = start + (i / 370.0 / 60.0) * sample_rate_;
-            if (index < data_.size())
-            {
-                fr->at(i) = (data_[index] - min_sample_) / (max_sample_ - min_sample_) * 255;
-            }
-            else
-            {
-                fr->at(i) = 128;
-            }
-        }
-
-        return fr;
+        return mac_sound_from(data_, sample_rate_);
     }
 };
 
-/// Lazy video-only reader: decodes one video frame per next() call.
+image_clock::image_clock(double fps, double from) : fps_{fps}, from_{from} {}
+
+size_t image_clock::index_at(double time)
+{
+    if (!origin_)
+    {
+        //  The images of the flim start with the first image of the video, unless it comes late
+        double late = (time - from_) * fps_;
+        first_index_ = late > 1.05 ? static_cast<size_t>(late - 0.05) : 0;
+        origin_ = time;
+    }
+    return first_index_ + std::lround(std::max(0.0, (time - *origin_) * fps_));
+}
+
+double constant_frame_rate(double nominal, double average)
+{
+    if (!(nominal > 0))
+        nominal = average;
+    if (!(nominal > 0))
+        return 25;
+
+    //  With a variable rate, 'nominal' is precise enough for the time of every image, and may be
+    //  far above what the video really shows
+    bool variable = average > 0 && std::abs(nominal - average) > nominal * 0.05;
+    return variable ? std::min(nominal, 60.0) : nominal;
+}
+
+/// Lazy video-only reader: decodes the video as next() is called.
 /// Audio is handled separately via the decode_audio() free function.
+///
+/// The images are returned at a constant rate, whatever the video does: when an image stays longer,
+/// it's returned several times, and when several come at the same moment, only the last one is.
+/// So, the picture always follows the sound.
 class ffmpeg_reader final : public input_reader
 {
+    struct timed_image
+    {
+        std::unique_ptr<grayscale> image;
+        size_t index; //  When it is shown
+        size_t end;   //  When it ends, if nothing replaces it
+    };
+
     AVFormatContextPtr format_context_;
     const AVCodec *video_decoder_;
     AVStream *video_stream_;
     AVCodecContextPtr video_codec_context_;
-    uint8_t *video_dst_data_[4] = {NULL};
-    int video_dst_linesize_[4];
+    SwsContextPtr converter_; //  For the formats we can't read directly
+    AVFramePtr converted_;
     AVPacketPtr pkt_;
     AVFramePtr frame_;
-    int ixv; //  Video stream index
-    size_t video_frame_count_ = 0;
+    int ixv;                                   //  Video stream index
     std::unique_ptr<grayscale> video_image_;   //  Size of the video input
     std::unique_ptr<grayscale> default_image_; //  Size of our output
+    std::vector<uint8_t> luma_;                //  Same size as video_image_
     double first_frame_second_;
+    double fps_;
     size_t frame_to_extract_;
-    bool done_ = false; //  No more frames to decode
+    std::optional<image_clock> clock_;
+    double last_time_ = 0;     //  Time of the last decoded image
+    size_t index_ = 0;         //  Next image to return
+    timed_image current_ = {}; //  What the video shows at that time
+    timed_image ahead_ = {};   //  What comes after
+    bool started_ = false;
 
-    /// Try to receive one decoded video frame.  Returns true if a frame was produced.
-    bool receive_video_frame(grayscale &out)
+    /// Can we use the first plane of the image as it is?
+    static bool has_luma_plane(int format)
+    {
+        const auto *desc = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(format));
+        constexpr auto others =
+            AV_PIX_FMT_FLAG_RGB | AV_PIX_FMT_FLAG_PAL | AV_PIX_FMT_FLAG_BITSTREAM | AV_PIX_FMT_FLAG_HWACCEL;
+        return desc && !(desc->flags & others) && desc->comp[0].plane == 0 && desc->comp[0].step == 1 &&
+               desc->comp[0].offset == 0 && desc->comp[0].depth == 8;
+    }
+
+    /// The decoded image, in 8 bits luma and with the size of the first one
+    const AVFrame *luma_frame()
+    {
+        int W = video_image_->W();
+        int H = video_image_->H();
+        if (has_luma_plane(frame_->format) && frame_->width == W && frame_->height == H)
+            return frame_.get();
+
+        converter_.reset(sws_getCachedContext(converter_.release(), frame_->width, frame_->height,
+                                              static_cast<AVPixelFormat>(frame_->format), W, H, AV_PIX_FMT_YUV420P,
+                                              SWS_BICUBIC, nullptr, nullptr, nullptr));
+        if (!converter_)
+        {
+            const char *name = av_get_pix_fmt_name(static_cast<AVPixelFormat>(frame_->format));
+            throw flim_error(std::format("Unsupported pixel format '{}'", name ? name : "unknown"));
+        }
+
+        if (!converted_)
+        {
+            converted_.reset(av_frame_alloc());
+            if (!converted_)
+                throw flim_error("Cannot allocate image buffer");
+            converted_->format = AV_PIX_FMT_YUV420P;
+            converted_->width = W;
+            converted_->height = H;
+            int ret = av_frame_get_buffer(converted_.get(), 0);
+            if (ret < 0)
+                throw ffmpeg_error("Cannot allocate image buffer", ret);
+        }
+
+        sws_scale(converter_.get(), frame_->data, frame_->linesize, 0, frame_->height, converted_->data,
+                  converted_->linesize);
+        return converted_.get();
+    }
+
+    /// The image in frame_, at the size of our output
+    std::unique_ptr<grayscale> image_from_frame()
+    {
+        const AVFrame *source = luma_frame();
+        size_t W = video_image_->W();
+        for (size_t y = 0; y != video_image_->H(); y++)
+            memcpy(luma_.data() + y * W, source->data[0] + static_cast<ptrdiff_t>(y) * source->linesize[0], W);
+        video_image_->set_luma(luma_.data());
+
+        auto image = std::make_unique<grayscale>(*default_image_);
+        copy(*image, *video_image_, true, 0.5, 0.5);
+        return image;
+    }
+
+    /// Decodes into frame_. Returns false at the end of the video
+    bool decode_frame()
     {
         for (;;)
         {
             int ret = avcodec_receive_frame(video_codec_context_.get(), frame_.get());
-            if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
+            if (ret == 0)
+                return true;
+            if (ret == AVERROR_EOF)
                 return false;
-            if (ret < 0)
+            if (ret != AVERROR(EAGAIN))
             {
-                char errbuf[AV_ERROR_MAX_STRING_SIZE];
-                av_strerror(ret, errbuf, AV_ERROR_MAX_STRING_SIZE);
-                std::cerr << "Error during video decoding: " << errbuf << std::endl;
+                report("Error during video decoding", ret);
                 return false;
             }
 
-            // Skip frames before the requested start time
-            if (frame_->pts * av_q2d(video_stream_->time_base) < first_frame_second_)
-                continue;
+            //  The decoder needs more data
+            do
+                av_packet_unref(pkt_.get());
+            while ((ret = av_read_frame(format_context_.get(), pkt_.get())) >= 0 && pkt_->stream_index != ixv);
 
-            av_image_copy(video_dst_data_, video_dst_linesize_, (const uint8_t **)(frame_->data), frame_->linesize,
-                          video_codec_context_->pix_fmt, video_codec_context_->width, video_codec_context_->height);
-
-            video_image_->set_luma(video_dst_data_[0]);
-
-            out = *default_image_;
-            copy(out, *video_image_, true, 0.5, 0.5);
-            video_frame_count_++;
-            //            std::clog << "Read " << video_frame_count_ << " frames\r" << std::flush;
-            return true;
+            //  At the end of the file, it still has images to give
+            ret = avcodec_send_packet(video_codec_context_.get(), ret >= 0 ? pkt_.get() : nullptr);
+            av_packet_unref(pkt_.get());
+            if (ret < 0 && ret != AVERROR_EOF)
+            {
+                report("Error sending video packet", ret);
+                return false;
+            }
         }
     }
 
-    /// Send a video packet to the decoder with error handling.
-    /// Returns true if packet was successfully sent (or EAGAIN/EOF which are recoverable).
-    /// Sets done_ flag and returns false on fatal errors.
-    bool send_video_packet_checked(AVPacket *pkt)
+    static void report(const char *message, int error)
     {
-        int ret = avcodec_send_packet(video_codec_context_.get(), pkt);
-        av_packet_unref(pkt);
+        char errbuf[AV_ERROR_MAX_STRING_SIZE];
+        av_strerror(error, errbuf, AV_ERROR_MAX_STRING_SIZE);
+        std::cerr << std::format("{}: {}\n", message, errbuf);
+    }
 
-        if (ret < 0 && ret != AVERROR(EAGAIN) && ret != AVERROR_EOF)
+    /// The next image of the video after the requested start time. No image at the end
+    timed_image decode_image()
+    {
+        double time_base = av_q2d(video_stream_->time_base);
+        while (decode_frame())
         {
-            char errbuf[AV_ERROR_MAX_STRING_SIZE];
-            av_strerror(ret, errbuf, AV_ERROR_MAX_STRING_SIZE);
-            std::cerr << "Error sending video packet: " << errbuf << std::endl;
-            done_ = true;
-            return false;
-        }
+            double time = last_time_ + 1 / fps_;
+            if (frame_->best_effort_timestamp != AV_NOPTS_VALUE)
+                time = frame_->best_effort_timestamp * time_base - start_time(format_context_.get());
+            last_time_ = time;
 
-        return true;
+            if (time < first_frame_second_)
+                continue;
+
+            size_t index = clock_->index_at(time);
+            size_t length = std::lround(std::max<int64_t>(frame_duration(frame_.get()), 0) * time_base * fps_);
+            return {image_from_frame(), index, index + std::max<size_t>(length, 1)};
+        }
+        return {};
     }
 
     void init_video_context()
@@ -247,23 +433,15 @@ class ffmpeg_reader final : public input_reader
 
         video_codec_context_->thread_count = 0; //  As many as there are cores
 
-        AVDictionary *opts = NULL;
-        av_dict_set(&opts, "refcounted_frames", "0", 0); //  Do not refcount
-
-        int ret2 = avcodec_open2(video_codec_context_.get(), video_decoder_, &opts);
+        int ret2 = avcodec_open2(video_codec_context_.get(), video_decoder_, nullptr);
         if (ret2 < 0)
             throw ffmpeg_error("Cannot open video codec", ret2);
 
         if (sDebug)
         {
-            std::clog << std::format("VIDEO CODEC OPENED WITH PIXEL FORMAT {}\n",
-                                     av_get_pix_fmt_name(video_codec_context_->pix_fmt));
+            const char *name = av_get_pix_fmt_name(video_codec_context_->pix_fmt);
+            std::clog << std::format("VIDEO CODEC OPENED WITH PIXEL FORMAT {}\n", name ? name : "unknown");
         }
-
-        if (video_codec_context_->pix_fmt != AV_PIX_FMT_YUV420P)
-            throw flim_error(std::format("Unsupported pixel format '{}', only yuv420p is supported (convert "
-                                         "the file first, for instance with 'ffmpeg -i IN -pix_fmt yuv420p OUT.mp4')",
-                                         av_get_pix_fmt_name(video_codec_context_->pix_fmt)));
     }
 
     void open_media_file(const std::string &movie_path)
@@ -290,12 +468,14 @@ class ffmpeg_reader final : public input_reader
 
         if (sDebug)
             std::clog << std::format("Video stream index: {}\n", ixv);
+
+        video_stream_ = format_context_->streams[ixv];
     }
 
     void seek_to_start(const std::string &movie_path, timestamp_t from, timestamp_t duration)
     {
         timestamp_t actual_duration = format_context_->duration / (double)AV_TIME_BASE;
-        if (duration > actual_duration)
+        if (format_context_->duration > 0 && duration > actual_duration)
         {
             std::clog << std::format(
                 "Warning: Requested duration ({}s) exceeds video length ({}s). Trimming to video length.\n", duration,
@@ -303,55 +483,43 @@ class ffmpeg_reader final : public input_reader
             duration = actual_duration;
         }
 
-        timestamp_t seek_to = std::max(from - 10.0, 0.0);
-        int ret = avformat_seek_file(format_context_.get(), -1, seek_to * AV_TIME_BASE, seek_to * AV_TIME_BASE,
-                                     seek_to * AV_TIME_BASE, AVSEEK_FLAG_ANY);
-        if (ret < 0)
-            throw ffmpeg_error("Cannot seek in file", ret, movie_path);
+        seek_before(format_context_.get(), from, movie_path);
 
-        video_stream_ = format_context_->streams[ixv];
+        fps_ = constant_frame_rate(av_q2d(video_stream_->r_frame_rate), av_q2d(video_stream_->avg_frame_rate));
 
         if (sDebug)
         {
-            std::clog << std::format("Video: {}x{}@{} fps timebase:{}\n", video_stream_->codecpar->width,
-                                     video_stream_->codecpar->height, av_q2d(video_stream_->r_frame_rate),
+            std::clog << std::format("Video: {}x{}@{} fps (average {}, used {}) timebase:{}\n",
+                                     video_stream_->codecpar->width, video_stream_->codecpar->height,
+                                     av_q2d(video_stream_->r_frame_rate), av_q2d(video_stream_->avg_frame_rate), fps_,
                                      av_q2d(video_stream_->time_base));
         }
 
         first_frame_second_ = from;
-        frame_to_extract_ = duration * av_q2d(video_stream_->r_frame_rate);
+        frame_to_extract_ = duration * fps_;
+        clock_.emplace(fps_, from);
     }
 
     void allocate_buffers()
     {
-        auto bufsize = av_image_alloc(video_dst_data_, video_dst_linesize_, video_codec_context_->width,
-                                      video_codec_context_->height, video_codec_context_->pix_fmt, 1);
-        if (bufsize < 0)
-            throw ffmpeg_error("Cannot allocate image buffer", bufsize);
+        int W = video_codec_context_->width;
+        int H = video_codec_context_->height;
+        if (W <= 0 || H <= 0)
+            throw flim_error("The size of the video is unknown");
 
-        video_image_ = std::make_unique<grayscale>(video_codec_context_->width, video_codec_context_->height);
+        video_image_ = std::make_unique<grayscale>(W, H);
+        luma_.resize(static_cast<size_t>(W) * H);
 
         // Compute output dimensions preserving aspect ratio relative to 512x342
-        double aspect = video_codec_context_->width / (double)video_codec_context_->height;
+        double aspect = W / (double)H;
         if (aspect > 512 / 342.0)
             default_image_ = std::make_unique<grayscale>(342 * aspect, 342);
         else
             default_image_ = std::make_unique<grayscale>(512, 512 / aspect);
 
-        if (sDebug)
-        {
-            std::clog << std::format(
-                "Image structure:\n{} {} {} {}\n{}\n{}\n", video_dst_linesize_[0], video_dst_linesize_[1],
-                video_dst_linesize_[2], video_dst_linesize_[3],
-                (video_dst_linesize_[0] + video_dst_linesize_[1] + video_dst_linesize_[2] + video_dst_linesize_[3]) *
-                    video_codec_context_->height,
-                bufsize);
-        }
-
         frame_.reset(av_frame_alloc());
-
         pkt_.reset(av_packet_alloc());
-        if (!pkt_)
+        if (!frame_ || !pkt_)
             throw flim_error("Failed to allocate packet");
     }
 
@@ -365,67 +533,37 @@ class ffmpeg_reader final : public input_reader
         allocate_buffers();
     }
 
-    ~ffmpeg_reader()
-    {
-        // Smart pointers automatically clean up format_context_, video_codec_context_, frame_, pkt_
-        av_freep(&video_dst_data_[0]);
-        if (sDebug)
-        {
-            std::clog << std::format("Closed media file\n");
-        }
-    }
-
     double frame_rate() override
     {
-        return av_q2d(video_stream_->r_frame_rate);
+        return fps_;
     }
 
-    /// Lazily decode and return the next video frame, or nullptr when done.
+    /// Lazily decode and return the next image, or nullptr when done.
     std::unique_ptr<grayscale> next() override
     {
-        if (done_)
+        if (index_ >= frame_to_extract_)
             return nullptr;
 
-        if (video_frame_count_ >= frame_to_extract_)
+        if (!started_)
         {
-            done_ = true;
+            started_ = true;
+            ahead_ = decode_image();
+            if (!ahead_.image)
+                return nullptr;
+        }
+
+        //  If the video starts late, its first image is already there
+        while (ahead_.image && (ahead_.index <= index_ || !current_.image))
+        {
+            current_ = std::move(ahead_);
+            ahead_ = decode_image();
+        }
+
+        if (!ahead_.image && index_ >= current_.end)
             return nullptr;
-        }
 
-        auto result = std::make_unique<grayscale>(default_image_->W(), default_image_->H());
-
-        // Try to get a frame from already-sent packets
-        if (receive_video_frame(*result))
-            return result;
-
-        // Read more packets until we get a video frame
-        while (av_read_frame(format_context_.get(), pkt_.get()) >= 0)
-        {
-            if (pkt_->stream_index == ixv)
-            {
-                if (!send_video_packet_checked(pkt_.get()))
-                    return nullptr;
-
-                if (receive_video_frame(*result))
-                {
-                    if (video_frame_count_ >= frame_to_extract_)
-                        done_ = true;
-                    return result;
-                }
-            }
-            else
-            {
-                av_packet_unref(pkt_.get()); // Skip non-video packets
-            }
-        }
-
-        // No more packets — flush the decoder
-        avcodec_send_packet(video_codec_context_.get(), nullptr);
-        if (receive_video_frame(*result))
-            return result;
-
-        done_ = true;
-        return nullptr;
+        index_++;
+        return std::make_unique<grayscale>(*current_.image);
     }
 
     /// Audio is handled by the separate decode_audio() function
@@ -504,24 +642,6 @@ std::optional<audio_decode_context> open_audio_stream(const std::string &movie_p
     return ctx;
 }
 
-/// Convert a sound_buffer into Mac sound frames (370 bytes each at 1/60th second).
-std::vector<sound_frame_t> convert_to_mac_frames(sound_buffer &sound)
-{
-    sound.process();
-
-    std::clog << std::format("\nConverting audio to Mac format...\n");
-    std::vector<sound_frame_t> result;
-    for (size_t i = 0;; i++)
-    {
-        auto sf = sound.extract(i);
-        if (!sf)
-            break;
-        result.push_back(*sf);
-    }
-    std::clog << std::format("Audio: {} sound frames ({:.2f}s)\n", result.size(), result.size() / 60.0);
-    return result;
-}
-
 /// Decode only the audio stream from a media file, normalize, and convert to Mac sound frames.
 std::vector<sound_frame_t> decode_audio(const std::string &movie_path, timestamp_t from, timestamp_t duration)
 {
@@ -535,14 +655,7 @@ std::vector<sound_frame_t> decode_audio(const std::string &movie_path, timestamp
 
     std::clog << std::format("Audio stream: {}Hz, {} channel(s)\n", ctx.codec_context->sample_rate, n_channels);
 
-    // Seek to just before the requested start
-    timestamp_t seek_to = std::max(from - 10.0, 0.0);
-    std::clog << std::format("Seeking to {:.1f}s (target: {:.1f}s, duration: {:.1f}s, end: {:.1f}s)\n", seek_to, from,
-                             duration, from + duration);
-    int ret = avformat_seek_file(ctx.format_context.get(), -1, seek_to * AV_TIME_BASE, seek_to * AV_TIME_BASE,
-                                 seek_to * AV_TIME_BASE, AVSEEK_FLAG_ANY);
-    if (ret < 0)
-        throw ffmpeg_error("Cannot seek in file for audio", ret, movie_path);
+    seek_before(ctx.format_context.get(), from, movie_path);
 
     AVFramePtr frame(av_frame_alloc());
     AVPacketPtr pkt(av_packet_alloc());
@@ -552,11 +665,12 @@ std::vector<sound_frame_t> decode_audio(const std::string &movie_path, timestamp
     bool found_sound = false;
     double end_time = from + duration;
     double last_log_time = from;
+    double start = start_time(ctx.format_context.get());
 
     // Shared logic: process a single decoded audio frame
     auto process_frame = [&](AVFrame *f) -> bool
     {
-        double pts = f->pts * av_q2d(ctx.stream->time_base);
+        double pts = f->best_effort_timestamp * av_q2d(ctx.stream->time_base) - start;
         if (pts >= end_time)
             return false; // signal caller to stop
 
@@ -621,7 +735,9 @@ std::vector<sound_frame_t> decode_audio(const std::string &movie_path, timestamp
     avcodec_send_packet(ctx.codec_context.get(), nullptr);
     drain_decoder();
 
-    return convert_to_mac_frames(sound);
+    auto result = sound.mac_sound();
+    std::clog << std::format("Audio: {} sound frames ({:.2f}s)\n", result.size(), result.size() / 60.0);
+    return result;
 }
 
 } // namespace macflim

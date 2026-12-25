@@ -333,3 +333,12 @@ TEST_CASE("subtitles_extract - preserves reverse flag")
     CHECK_FALSE(result[0].reverse);
     CHECK(result[1].reverse);
 }
+
+TEST_CASE("read_subtitles - starts with a byte order mark")
+{
+    std::istringstream in("\xef\xbb\xbf"
+                          "1\r\n00:00:01,000 --> 00:00:02,000\r\nHello\r\nworld\r\n\r\n");
+    auto subs = read_subtitles(in);
+    REQUIRE(subs.size() == 1);
+    CHECK(subs[0].text == std::vector<std::string>{"Hello", "world"});
+}

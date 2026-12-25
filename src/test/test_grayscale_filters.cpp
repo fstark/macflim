@@ -507,4 +507,14 @@ TEST_CASE("filter - error handling for unknown filter")
     CHECK(caught2);
 }
 
+TEST_CASE("filters - defaults of k and w, and too few levels")
+{
+    grayscale img(2, 1);
+    img.at(0, 0) = 0.05;
+    img.at(1, 0) = 0.97;
+    CHECK(filter(img, "k").at(0, 0) == 0);
+    CHECK(filter(img, "w").at(1, 0) == 1);
+    CHECK_THROWS_AS(static_cast<void>(filter(img, "q1")), config_error);
+}
+
 } // namespace macflim

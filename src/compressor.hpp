@@ -48,11 +48,13 @@ class compressor
     [[nodiscard]] virtual std::vector<uint8_t> compress(bitmap &current, const bitmap &target,
                                                         /* weigths, */ size_t budget) const = 0;
 
+    /// Returns false if there is no such parameter
     virtual bool set_parameter(const std::string parameter, const std::string value)
     {
-        if (parameter == "verbose")
-            verbose_ = bool_from(value);
-        return false;
+        if (parameter != "verbose")
+            return false;
+        verbose_ = bool_from(value);
+        return true;
     }
 
     [[nodiscard]] virtual std::string name() const = 0;
@@ -107,11 +109,6 @@ class copy_line_compressor final : public compressor
     {
         return "lines";
     };
-
-    bool set_parameter(const std::string parameter, const std::string value) override
-    {
-        return compressor::set_parameter(parameter, value);
-    }
 
     std::vector<uint8_t> compress(bitmap &current, const bitmap &target, /* weigths, */ size_t budget) const override
     {

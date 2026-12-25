@@ -124,7 +124,7 @@ On Linux (Ubuntu 24.04 includes ffmpeg>=5):
     sudo apt-get install g++-11
 
     # Make sure you get the dependencies
-    sudo apt-get install libavformat-dev libavcodec-dev libavutil-dev
+    sudo apt-get install libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
     sudo apt-get install yt-dlp
     sudo apt-get install imagemagick
 
@@ -161,11 +161,11 @@ The general format is:
 
 ``input-file-name`` can be either:
 
-* A local mp4 file. It will be opened using the installed FFmpeg library, and the "best" video and audio channels will be read and converted.
+* A local mp4 file, or any other video FFmpeg can read. It will be opened using the installed FFmpeg library, and the "best" video and audio channels will be read and converted.
 
 * A URL supported by ``youtube-dl`` (or ``yy-dlp``). If the ``input-file-name`` starts with ``https://``, flimmaker will try to use ``youtube-dl`` to download the specified file and encode it. See the ``--cache`` option to avoid downloading the same source multiple times.
 
-* A set of local 512x342 8-bit pgm files. If the ``input-file-name`` ends with ``.pgm``, it will be considered as a ``printf`` pattern and used to read local images (starting at index 1? #### CHECK ME). For instance, ``movie-%06d.pgm`` will read all files named ``movie-000001.pgm``, ``movie-000002.pgm``, etc... [Yes, if one uses '%s', the app will crash](https://github.com/fstark/macflim/issues/4). See the ``--fps`` and ``--audio`` option to specify the audio for pgm files.
+* A set of local pgm files. If the ``input-file-name`` ends with ``.pgm``, it will be considered as a ``printf`` pattern and used to read local images (numbered from 0 or 1). For instance, ``movie-%06d.pgm`` will read all files named ``movie-000001.pgm``, ``movie-000002.pgm``, etc... See the ``--fps`` and ``--audio`` option to specify the audio for pgm files.
 
 All other arguments to ``flimmaker`` go in pairs.
 
@@ -231,11 +231,11 @@ Specify the duration of the flim. See ``--from`` for time format. The default du
 
 ### --poster **time**
 
-Specifies the timestamp from which to generate the 128x86 poster for display in the library. By default, the image from a third of the active duration will be extracted. (Note: this can produce black images if the duration is longer than 3 times that of the source material.)
+Specifies the timestamp from which to generate the 128x86 poster for display in the library. By default, the image from a third of the active duration will be extracted.
 
 ### --srt **subtitles file**
 
-Burns the subtitle file into the flim. Note that there are currently limitations (multi-lines are not supported well).
+Burns the subtitle file into the flim. Lines that are too long for the image are cut.
 
 ### --bars **boolean**
 
@@ -251,9 +251,11 @@ There are two additional options, specifically used for dealing with pgm input:
 
 When specifying a set of pgm files as input, one can use ``--fps`` to specify the timing of the source video. The default is 24 fps.
 
-### --audio **raw-audio-filename**
+### --audio **audio-filename**
 
-When specifying a set of pgm files as input, the audio must be provided using a raw ``wav`` file of 22200Hz, unsigned 8-bit samples. Such a file can be created using Audacity, or the ``ffmpeg`` and ``sox`` unix command line programs. (Use ``apt-get install sox`` or ``brew install sox`` to install the sox tool.)
+When specifying a set of pgm files as input, the audio comes from this file. It can be in any format FFmpeg can read (``wav``, ``mp3``...). Without it, the flim is silent.
+
+If the name ends with ``.raw``, it must contain raw 22200Hz mono, unsigned 8-bit samples, which are used as they are. Such a file can be created using Audacity, or the ``ffmpeg`` and ``sox`` unix command line programs. (Use ``apt-get install sox`` or ``brew install sox`` to install the sox tool.)
 
     ffmpeg -i movie.mp4 audio.wav
     sox -V2 audio.wav -r 22200 -e unsigned-integer -b 8 audio.raw remix 1 norm

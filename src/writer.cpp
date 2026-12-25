@@ -2,8 +2,12 @@
 
 #include "errors.hpp"
 
+#include <cstring>
+#include <filesystem>
 #include <format>
 #include <iostream>
+#include <random>
+#include <vector>
 
 extern "C"
 {
@@ -88,9 +92,10 @@ class ffmpeg_writer final : public output_writer
     AVFormatContextPtr ofctx;
     const AVOutputFormat *oformat = nullptr;
 
-    // Small state for audio encoding (22100 in 370 u8 sample to 44200 in 1024 flt samples)
-    float audio_44[735];
-    size_t audio_pos = 0;
+    // The Mac sound is 370 samples per tick (22200 Hz), the mp4 one 735 (44100 Hz)
+    static constexpr size_t audio_tick_samples = 735;
+    static constexpr size_t audio_frame_samples = 1024; // What the encoder takes at once
+    std::vector<float> pending_audio;                   // Not given to the encoder yet
     int audio_frame_counter = 0;
 
     void ensure_video_frame_allocated()
@@ -142,51 +147,60 @@ class ffmpeg_writer final : public output_writer
         }
     }
 
-    void resample_audio(const sound_frame_t &snd)
+    void write_audio_packets()
     {
-        for (int i = 0; i != 735; i++)
-            audio_44[i] = (*(snd.begin() + (int)(i / 735.0 * 370)) - 128.0) / 128;
-    }
+        AVPacket pkt;
+        av_init_packet(&pkt);
+        pkt.data = NULL;
+        pkt.size = 0;
 
-    void feed_audio()
-    {
-        float *audio_p = (float *)audio_frame->data[0];
-
-        if (audio_pos + 735 >= 1024)
+        int err;
+        while ((err = avcodec_receive_packet(audio_context.get(), &pkt)) == 0)
         {
-            memcpy(audio_p + audio_pos, audio_44, (1024 - audio_pos) * sizeof(float));
-
-            audio_frame->pts = audio_frame_counter * 1024;
-            audio_frame_counter++;
-
-            int err = avcodec_send_frame(audio_context.get(), audio_frame.get());
-            if (err < 0)
-                throw ffmpeg_error("Error sending the frame to the encoder", err);
-
-            AVPacket pkt;
-            av_init_packet(&pkt);
-            pkt.data = NULL;
-            pkt.size = 0;
-
-            err = avcodec_receive_packet(audio_context.get(), &pkt);
-            if (err == AVERROR(EAGAIN) || err == AVERROR_EOF)
-                return;
-            if (err < 0)
-                throw ffmpeg_error("Error encoding audio frame", err);
-
             pkt.stream_index = 1;
+            av_packet_rescale_ts(&pkt, AVRational{1, 44100}, ofctx->streams[1]->time_base);
             av_interleaved_write_frame(ofctx.get(), &pkt);
             av_packet_unref(&pkt);
+        }
+        if (err != AVERROR(EAGAIN) && err != AVERROR_EOF)
+            throw ffmpeg_error("Error encoding audio frame", err);
+    }
 
-            size_t consumed = 1024 - audio_pos;
-            memcpy(audio_p, audio_44 + consumed, (735 - consumed) * sizeof(float));
-            audio_pos = 735 - consumed;
-        }
-        else
+    //  Encodes the pending sound, by complete frames
+    void encode_audio()
+    {
+        size_t used = 0;
+        for (; pending_audio.size() - used >= audio_frame_samples; used += audio_frame_samples)
         {
-            memcpy(audio_p + audio_pos, audio_44, 735 * sizeof(float));
-            audio_pos += 735;
+            int err = av_frame_make_writable(audio_frame.get());
+            if (err < 0)
+                throw ffmpeg_error("Error allocating an audio buffer", err);
+            memcpy(audio_frame->data[0], pending_audio.data() + used, audio_frame_samples * sizeof(float));
+            audio_frame->pts = audio_frame_counter * audio_frame_samples;
+            audio_frame_counter++;
+
+            err = avcodec_send_frame(audio_context.get(), audio_frame.get());
+            if (err < 0)
+                throw ffmpeg_error("Error sending the frame to the encoder", err);
+            write_audio_packets();
         }
+        pending_audio.erase(pending_audio.begin(), pending_audio.begin() + used);
+    }
+
+    void add_audio(const sound_frame_t &snd)
+    {
+        for (size_t i = 0; i != audio_tick_samples; i++)
+            pending_audio.push_back((*(snd.begin() + i * sound_frame_t::size / audio_tick_samples) - 128.0) / 128);
+        encode_audio();
+    }
+
+    void flush_audio()
+    {
+        if (!pending_audio.empty())
+            pending_audio.resize(audio_frame_samples); // Ends with silence
+        encode_audio();
+        avcodec_send_frame(audio_context.get(), nullptr);
+        write_audio_packets();
     }
 
     void pushFrame(const grayscale &img, const sound_frame_t &snd)
@@ -194,8 +208,7 @@ class ffmpeg_writer final : public output_writer
         render_video_frame(img);
         videoFrame->pts = 1500 * frameCounter;
         encode_video_packet();
-        resample_audio(snd);
-        feed_audio();
+        add_audio(snd);
         frameCounter++;
     }
 
@@ -304,7 +317,7 @@ class ffmpeg_writer final : public output_writer
         audio_frame->format = audio_context->sample_fmt;
         audio_frame->ch_layout = audio_context->ch_layout;
         audio_frame->sample_rate = audio_context->sample_rate;
-        audio_frame->nb_samples = 1024;
+        audio_frame->nb_samples = audio_frame_samples;
         int err = av_frame_get_buffer(audio_frame.get(), 0);
         if (err < 0)
             throw ffmpeg_error("Error allocating an audio buffer", err);
@@ -374,6 +387,14 @@ class ffmpeg_writer final : public output_writer
             std::clog << std::format("~ffmpeg_writer()\n");
 
         flush_delayed_video_frames();
+        try
+        {
+            flush_audio();
+        }
+        catch (const std::exception &error)
+        {
+            std::cerr << std::format("The end of the sound is missing: {}\n", error.what());
+        }
 
         av_write_trailer(ofctx.get());
         if (!(oformat->flags & AVFMT_NOFILE))
@@ -402,16 +423,22 @@ class gif_writer final : public output_writer
     size_t count_ = 0;
     size_t num_ = 0;
     std::string filename_;
+    std::filesystem::path directory_; //  Our own, for the images
 
   public:
-    gif_writer(const std::string filename) : filename_{filename} {}
+    gif_writer(const std::string filename) : filename_{filename}
+    {
+        std::random_device random;
+        do
+            directory_ = std::filesystem::temp_directory_path() / std::format("flimmaker-gif-{:08x}", random());
+        while (!std::filesystem::create_directory(directory_));
+    }
 
     void write_frame(const grayscale &img, [[maybe_unused]] const sound_frame_t &snd) override
     {
         if ((count_ % 3) == 0)
         {
-            std::string buffer = std::format("/tmp/gif-{:06}.pgm", num_);
-            write_grayscale(buffer.c_str(), img);
+            write_grayscale((directory_ / std::format("{:06}.pgm", num_)).string(), img);
             num_++;
         }
         count_++;
@@ -419,15 +446,24 @@ class gif_writer final : public output_writer
 
     ~gif_writer()
     {
-        std::string buffer = std::format("convert -delay 5 -loop 0 /tmp/gif-*.pgm '{}'", filename_);
         std::clog << std::format("GENERATING GIF FILE\n");
-        int res = system(buffer.c_str());
-        if (res != 0)
+        try
         {
-            std::cerr << std::format("**** FAILED TO GENERATE GIF FILE (retcode={})\n", res);
+            //  ImageMagick finds the images by itself: no need for the shell to do it
+            std::string command = std::format("convert -delay 5 -loop 0 {} {}",
+                                              shell_quote((directory_ / "*.pgm").string()), shell_quote(filename_));
+            int res = system(command.c_str());
+            if (res != 0)
+                std::cerr << std::format("**** FAILED TO GENERATE GIF FILE (retcode={})\n", res);
+        }
+        catch (const std::exception &error)
+        {
+            std::cerr << std::format("**** FAILED TO GENERATE GIF FILE ({})\n", error.what());
         }
         std::clog << std::format("DONE\n");
-        delete_files_of_pattern("/tmp/gif-%06d.pgm");
+
+        std::error_code error;
+        std::filesystem::remove_all(directory_, error);
     }
 };
 

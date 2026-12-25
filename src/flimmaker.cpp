@@ -152,13 +152,15 @@ void resolve_input_file(program_options &opts)
         return;
     }
 
-    std::string buffer = std::format("yt-dlp '{}' -f mp4 --output '{}'", opts.input_file, opts.cache_file);
+    std::string buffer =
+        std::format("yt-dlp {} -f mp4 --output {}", shell_quote(opts.input_file), shell_quote(opts.cache_file));
     std::clog << std::format("execution command: {}\n", buffer);
     int res = system(buffer.c_str());
     if (res != 0)
     {
         std::clog << std::format("yt-dlp not installed or failing, falling back to youtube-dl (code {})\n", res);
-        buffer = std::format("youtube-dl '{}' -f mp4 --output '{}'", opts.input_file, opts.cache_file);
+        buffer =
+            std::format("youtube-dl {} -f mp4 --output {}", shell_quote(opts.input_file), shell_quote(opts.cache_file));
         res = system(buffer.c_str());
         if (res != 0)
         {
@@ -175,15 +177,32 @@ std::unique_ptr<input_reader> create_input_reader(program_options &opts)
 {
     if (ends_with(opts.input_file, ".pgm"))
     {
-        std::clog << std::format("Reading pgm from '{}' pattern, at {} frames per second, using '{}' audio file\n",
-                                 opts.input_file, opts.fps, opts.audio_file);
+        std::clog << std::format("Reading pgm from '{}' pattern, at {} frames per second, using {} for audio\n",
+                                 opts.input_file, opts.fps,
+                                 opts.audio_file.empty() ? "nothing" : std::format("'{}'", opts.audio_file));
         std::clog << "( use --fps and --audio to change fps and audio )\n";
-        return make_filesystem_reader(opts.input_file, opts.fps, opts.audio_file, opts.from_index, opts.to_index);
+        size_t from = first_image_index(opts.input_file) + static_cast<size_t>(opts.from_index * opts.fps + .5);
+        size_t count = opts.duration * opts.fps + .5;
+        return make_filesystem_reader(opts.input_file, opts.fps, from, count);
     }
 
     auto r = make_ffmpeg_reader(opts.input_file, opts.from_index, opts.duration);
     opts.fps = r->frame_rate();
     return r;
+}
+
+/// The sound of the flim. It may be shorter than the video, or empty
+std::vector<sound_frame_t> read_sound(const program_options &opts)
+{
+    if (opts.custom_profile.silent())
+        return {};
+    if (!ends_with(opts.input_file, ".pgm"))
+        return decode_audio(opts.input_file, opts.from_index, opts.duration);
+    if (opts.audio_file.empty())
+        return {};
+    if (ends_with(opts.audio_file, ".raw"))
+        return read_raw_sound(opts.audio_file, opts.from_index, opts.duration);
+    return decode_audio(opts.audio_file, opts.from_index, opts.duration);
 }
 
 std::vector<std::unique_ptr<output_writer>> create_output_writers(const program_options &opts)
@@ -199,7 +218,6 @@ std::vector<std::unique_ptr<output_writer>> create_output_writers(const program_
 }
 
 // The main function, does all the work
-// flimmaker [-g] --in <%d.pgm> --from <index> --to <index> --cover <index> --audio <audio.wav> --flim <file>
 int run_main(int argc, char **argv)
 {
 #ifndef _WIN32
@@ -211,9 +229,6 @@ int run_main(int argc, char **argv)
         check_outputs(opts);
         auto subs = load_subtitles(opts);
         resolve_input_file(opts);
-
-        if (opts.poster_ts == -1 && ends_with(opts.input_file, ".pgm"))
-            opts.poster_ts = opts.duration / 3;
 
         if (opts.auto_watermark)
         {
@@ -235,9 +250,7 @@ int run_main(int argc, char **argv)
         };
 
         // Decode audio separately (before video pass)
-        std::vector<sound_frame_t> audio_samples;
-        if (!opts.custom_profile.silent() && !ends_with(opts.input_file, ".pgm"))
-            audio_samples = decode_audio(opts.input_file, opts.from_index, opts.duration);
+        auto audio_samples = read_sound(opts);
 
         // Compute poster timestamp now that we know actual content duration
         if (opts.poster_ts == -1)

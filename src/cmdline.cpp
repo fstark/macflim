@@ -29,7 +29,8 @@ static constexpr std::string_view usage_help_text = R"(Usage
     --duration TIME             : time duration of the extracted clip (default: full media)
     --poster TIME               : frame to extract the poster from (by default 1/3 of duration)
     --fps FPS                   : for 'pgm' pattern, specifies the framerate to be used
-    --audio FILE                : for 'pgm', specifies a separate u8 22200 Hz wav file with audio
+    --audio FILE                : for 'pgm', specifies the file with the audio (wav, mp3...)
+      A name ending in '.raw' is for raw sound: 22200 Hz, 8 bits unsigned, mono, no header
     --srt FILE                  : burns the subtitle file into the flim
 
   Output options:
@@ -152,6 +153,11 @@ void validate_and_finalize(program_options &opts, [[maybe_unused]] const std::st
         opts.custom_profile.set_codec_specs(specs);
     }
 
+    //  Only old players know it
+    for (const auto &spec : opts.user_codec_specs)
+        if (split(spec, ":")[0] == "z16")
+            throw config_error("MacFlim can't play this codec, use 'z32'", spec);
+
     if (opts.input_file.empty())
     {
         throw config_error("No input file specified", "");
@@ -264,16 +270,8 @@ const std::unordered_map<std::string_view, flag_handler> &flag_dispatch_table()
         // --- Special-case handlers ---
         {"--debug",
          [](arg_iterator &args, program_options &) { sDebug = bool_from(args.next_value()); }},
-        {"--profile",
-         [](arg_iterator &args, program_options &opts)
-         {
-             opts.profile_name = std::string(args.next_value());
-             if (!encoding_profile::profile_named(opts.profile_name, opts.custom_profile))
-             {
-                 throw config_error(std::format("Cannot find encoding profile '{}'", opts.profile_name),
-                                    opts.profile_name);
-             }
-         }},
+        //  Already applied by apply_profile()
+        {"--profile", [](arg_iterator &args, program_options &) { args.next_value(); }},
         {"--width",
          [](arg_iterator &args, program_options &opts)
          {
@@ -290,8 +288,11 @@ const std::unordered_map<std::string_view, flag_handler> &flag_dispatch_table()
         {"--from",
          [](arg_iterator &args, program_options &opts) { opts.from_index = seconds_from_string(args.next_value()); }},
         {"--to",
-         [](arg_iterator &args, program_options &opts)
-         { opts.to_index = std::stod(std::string(args.next_value())); }},
+         [](arg_iterator &args, program_options &)
+         {
+             throw config_error("'--to' was removed: use '--from' and '--duration', in seconds",
+                                std::string(args.next_value()));
+         }},
         {"--duration",
          [](arg_iterator &args, program_options &opts) { opts.duration = seconds_from_string(args.next_value()); }},
         {"--cover-from",
@@ -349,6 +350,24 @@ const std::unordered_map<std::string_view, flag_handler> &flag_dispatch_table()
     return table;
 }
 
+/// The profile sets all the encoding options: it must come before the ones that change it, wherever
+/// it is on the command line
+void apply_profile(arg_iterator args, program_options &opts)
+{
+    while (args.has_next())
+    {
+        auto arg = args.next();
+        if (arg == "--profile")
+        {
+            opts.profile_name = std::string(args.next_value());
+            if (!encoding_profile::profile_named(opts.profile_name, opts.custom_profile))
+                throw config_error("Cannot find encoding profile", opts.profile_name);
+        }
+        else if (arg.substr(0, 2) == "--" && arg != "--help" && arg != "--version" && args.has_next())
+            args.next_value(); //  Every other option has a value
+    }
+}
+
 program_options parse_arguments(int argc, char **argv)
 {
     program_options opts;
@@ -370,6 +389,7 @@ program_options parse_arguments(int argc, char **argv)
 
     const auto &dispatch = flag_dispatch_table();
     arg_iterator args(argc, argv);
+    apply_profile(args, opts);
 
     while (args.has_next())
     {
@@ -435,7 +455,7 @@ void check_outputs(const program_options &opts)
     };
 
     //  When the input is a URL, the cache is what we read
-    for (const auto &input : {opts.input_file, opts.cache_file, opts.srt_file})
+    for (const auto &input : {opts.input_file, opts.cache_file, opts.srt_file, opts.audio_file})
         for (const auto &[option, output] : outputs)
             for (int image : {1, 1'000'000})
                 if (!input.empty() && !output.empty() && same_file(name(input, image), name(output, image)))

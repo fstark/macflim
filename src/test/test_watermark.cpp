@@ -277,3 +277,39 @@ TEST_CASE("burn_subtitle: characters are 8x9 pixels")
     // Should have modified multiple rows (at least the black line + some font data)
     CHECK(modified_rows >= 2);
 }
+
+static bool drawn(const grayscale &img, size_t x, size_t y, size_t w, size_t h)
+{
+    for (size_t j = y; j != y + h; j++)
+        for (size_t i = x; i != x + w; i++)
+            if (img.at(i, j) != 0.5)
+                return true;
+    return false;
+}
+
+TEST_CASE("burn_subtitle: several lines, the last one at the bottom")
+{
+    grayscale img(512, 342);
+    fill(img, 0.5);
+    burn_subtitle(img, std::vector<std::string>{"A LONG FIRST LINE", "SECOND"});
+    CHECK(drawn(img, 0, 330, 512, 9));
+    CHECK(drawn(img, 0, 321, 512, 9));
+    CHECK_FALSE(drawn(img, 0, 0, 512, 321));
+    CHECK_FALSE(drawn(img, 0, 330, 220, 9)); //  The second line is shorter
+
+    //  More lines than the image can hold
+    grayscale small(64, 20);
+    burn_subtitle(small, std::vector<std::string>(10, "X"));
+}
+
+TEST_CASE("watermark: narrow and low images")
+{
+    grayscale img(64, 32);
+    fill(img, 0.5);
+    watermark(img, std::string(200, 'X'));
+    CHECK(drawn(img, 8, 11, 48, 8)); //  Second line
+    CHECK_FALSE(drawn(img, 56, 0, 8, 32));
+
+    grayscale tiny(16, 8);
+    watermark(tiny, "X");
+}
