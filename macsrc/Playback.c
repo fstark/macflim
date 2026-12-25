@@ -94,13 +94,13 @@ void CheckBlock( FlimPtr flim, BlockPtr blk )
 //	assert( (char*)blk->video>=blk->buffer && (char*)blk->video<blk->buffer+flim->maxBlockSize, "Block Video" );
 }
 
-void FlimReadBlock( FlimPtr flim, int index, BlockPtr blk )
+void FlimReadBlock( FlimPtr flim, long index, BlockPtr blk )
 {
 	OSErr err;
 	long readSize;
 
 #ifdef VERBOSE
-	printf( "FlimReadBlock(%d)\n", index);
+	printf( "FlimReadBlock(%ld)\n", index);
 #endif
 
 	assert( index>=0 && index<FlimGetBlockCount( flim ), "BlockRead" );
@@ -329,7 +329,16 @@ void PlaybackReadControls( void )
 
 ePlayResult PlaybackRequest( void )
 {
+	if (sRequest==kDone && gScreen->badCodec)
+		return kCodecError;		//	Found when drawing, probably at interrupt time
+
 	return sRequest;
+}
+
+void PlaybackFail( void )
+{
+	sRequest = kError;
+	sStopped = TRUE;
 }
 
 Boolean PlaybackIsStopped( void )
@@ -459,7 +468,7 @@ ePlayResult BlockWaitPlayed( BlockPtr blk )
 	ePlayResult request;
 
 #ifdef VERBOSE
-	printf( "BlockWaitPlayed(%d)\n", blk->index);
+	printf( "BlockWaitPlayed(%ld)\n", blk->index);
 #endif
 
 	for (;;)
@@ -578,7 +587,7 @@ static Boolean ApplyInitialFrameIfPresent( FlimPtr flim )
 static void ReplayFrames( FlimPtr flim, long from, long to )
 {
 	short skip;
-	int index = FlimSeekFrame( flim, from, &skip );
+	long index = FlimSeekFrame( flim, from, &skip );
 	BlockPtr blk = FlimInitBlock( flim, BufferGet(0) );
 	long frame = from;
 
@@ -644,11 +653,11 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 	long next_read_size;
 	long tick = 0;
 	ePlayResult theResult;
-	int index;
+	long index;
 	struct FlimInfo *flimInfo;
 	long startFrame = 0;	//	Frame to start playing at, the screen showing what is before it
 	long startTick = 0;
-	int startBlock;
+	long startBlock;
 	short skip;
 
 	assert( gScreen!=NULL, "Call InitPlayback" );
@@ -718,7 +727,7 @@ play_from:
 	exec_log();
 
 
-	if ( silent ||
+	if ( silent || MachineIsXL() ||
 #ifndef MINI_PLAYER
 	PreferenceGetIsPlaybackVBL() ||
 #endif
@@ -866,6 +875,9 @@ end:
 done:
 #endif
 	tick = TickCount()-tick;
+
+	if (theResult==kCodecError)
+		MessageStr( "\pThis flim is damaged, or needs a more recent MacFlim" );
 
 #ifdef DISPLAY_STATS
 

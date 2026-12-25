@@ -163,13 +163,6 @@ static void LibraryOffscreenInit()
 	EraseRect( &r );
 }
 
-//	#### Never called
-static void LibraryOffscreenDispos()
-{
-	ClosePort( &sOffscreen );
-	MyDisposPtr( sOffscreen.portBits.baseAddr );
-}
-
 static Size LibraryGetMemorySize( short count )
 {
 	return sizeof( struct LibraryRecord )+(count-1)*sizeof( struct LibraryEntry );
@@ -184,6 +177,7 @@ static void UtilRealloc( Ptr *p, Size s )
 		if (!n)
 			Abort( "\pOut of memory" );
 		BlockMove( *p, n, MyGetPtrSize( *p ) );
+		MyDisposPtr( *p );
 		*p = n;
 	}
 }
@@ -202,9 +196,13 @@ static short LibraryGetWidth( int columns )
 	return MARGIN_X+columns*POLAROID_WIDTH+(columns-1)*INTER_X+MARGIN_X+1;
 }
 
+	//	QuickDraw coordinates are 16 bits: lines after the 263rd can't be shown
+	//	(a wider window has more flims per line)
 static short LibraryGetHeight( int lines )
 {
-	return MARGIN_Y+lines*POLAROID_HEIGHT+(lines-1)*INTER_Y+MARGIN_Y+1;
+	long height = MARGIN_Y+lines*(long)POLAROID_HEIGHT+(lines-1)*(long)INTER_Y+MARGIN_Y+1;
+
+	return height>32700 ? 32700 : height;
 }
 
 static short LibraryGetLines( int count, int columns )
@@ -966,7 +964,6 @@ static Boolean LibraryRemoveFlim( LibraryPtr lib, int index )
 		lib->entries[i] = lib->entries[i+1];
 
 	lib->count--;
-	LibraryUnloadEntry( lib, index );
 
 	return TRUE;
 }

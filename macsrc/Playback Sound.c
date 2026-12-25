@@ -24,10 +24,16 @@
 //	-------------------------------------------------------------------
 
 //	-------------------------------------------------------------------
-//	Contains 12 ticks of silence (#### TODO: makes that only one)
+//	Contains kSilenceTicks ticks of silence
 //	-------------------------------------------------------------------
 
+#define kSilenceTicks 12
+
 FFSynthPtr silence;
+
+	//	Ticks of silence still to play for the frame on the screen, when it
+	//	lasts longer than the buffer above
+static short sSilenceLeft = 0;
 
 //	-------------------------------------------------------------------
 //	The param block used to send work to the sound driver
@@ -36,19 +42,17 @@ FFSynthPtr silence;
 static ParamBlockRec pb;
 
 //	-------------------------------------------------------------------
-//	Plays a tick of silence
+//	Plays some ticks of silence (kSilenceTicks at most)
 //	-------------------------------------------------------------------
 
-static void DoSilence( ProcPtr callback )
+static void DoSilence( ProcPtr callback, short ticks )
 {
-	OSErr sound_err;
-	assert( silence!=NULL, "Silence buffer unallocated" );
 	pb.ioParam.ioRefNum = -4;
 	pb.ioParam.ioBuffer = (Ptr)silence;
-	pb.ioParam.ioReqCount = kTickSamples;
+	pb.ioParam.ioReqCount = (long)kTickSamples*ticks;
 	pb.ioParam.ioCompletion = callback;
-	sound_err = PBWrite(&pb, TRUE);
-	assert( sound_err==noErr, "DoSilence: PBWrite failed" );
+	if (PBWrite(&pb, TRUE)!=noErr)
+		PlaybackFail();		//	We won't be called again
 }
 
 //	-------------------------------------------------------------------
@@ -60,6 +64,7 @@ static void DoSilence( ProcPtr callback )
 static pascal void DoFrame()
 {
 	FFSynthPtr sound;
+	short ticks;
 
 		//	Find globals for A5
 	asm
@@ -77,20 +82,33 @@ static pascal void DoFrame()
 			break;
 
 		case kRunSilence:
-			DoSilence( (ProcPtr)DoFrame );
+			DoSilence( (ProcPtr)DoFrame, 1 );
 			break;
 
 		case kRunPlay:
+			if (sSilenceLeft>0)
+			{		//	The frame on the screen isn't over
+				ticks = sSilenceLeft>kSilenceTicks ? kSilenceTicks : sSilenceLeft;
+				sSilenceLeft -= ticks;
+				DoSilence( (ProcPtr)DoFrame, ticks );
+				break;
+			}
 			if (PlaybackGetFrame()!=kFrameReady)
 			{
 					//	Keep being called, so the main loop can stop us
-				DoSilence( (ProcPtr)DoFrame );
+				DoSilence( (ProcPtr)DoFrame, 1 );
 				break;
 			}
 			sound = PlaybackFrameSound();
+			ticks = gPlaybackBlock->ticks;
+			if (!sound && ticks>kSilenceTicks)
+			{
+				sSilenceLeft = ticks-kSilenceTicks;
+				ticks = kSilenceTicks;
+			}
 			pb.ioParam.ioRefNum = -4;
 			pb.ioParam.ioBuffer = (Ptr)(sound ? sound : silence);
-			pb.ioParam.ioReqCount = (long)kTickSamples*gPlaybackBlock->ticks;
+			pb.ioParam.ioReqCount = (long)kTickSamples*ticks;
 			pb.ioParam.ioCompletion = (ProcPtr)DoFrame;
 			PBWrite( &pb, TRUE );
 			ScreenUncompressFrame( gScreen, (char *)gPlaybackBlock->video->data );
@@ -121,14 +139,14 @@ static void Init( void )
 	int k = 1;
 
 	assert( silence==NULL, "Silence already allocated" );
-	silence = (FFSynthPtr)MyNewPtr(2+4+kTickSamples*12);
-//	#### Is this still useful?
+	silence = (FFSynthPtr)MyNewPtr(2+4+kTickSamples*kSilenceTicks);
 	assert( silence!=NULL, "Silence allocation failed" );
 	silence->mode = ffMode;
 	silence->count = FixRatio(1,1);
-	for (i=0;i!=kTickSamples*12;i++)
+	for (i=0;i!=kTickSamples*kSilenceTicks;i++)
 		silence->waveBytes[i] = 128;
 
+	sSilenceLeft = 0;
 	gState = pausedState;
 
 	DoFrame();	//	Starts the "pump", in paused state

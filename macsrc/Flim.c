@@ -80,7 +80,7 @@ struct FlimRec
 
 	unsigned short initialType;	//	Type of the initial frame stream, if any
 
-	short blockCount;
+	long blockCount;
 	struct AccessItem *accessTable;
 	
 	PicHandle poster;
@@ -106,15 +106,17 @@ void FlimSeekStart( FlimPtr flim )
 
 //	-------------------------------------------------------------------
 
-static int FlimReadStream( FlimPtr flim, void *dest, int index )
+	//	Reads at most maxSize bytes of the stream, returns how many
+
+static Size FlimReadStream( FlimPtr flim, void *dest, int index, Size maxSize )
 {
 	struct FlimStream *s = flim->streams+index;
-	Size readSize;
+	Size size = s->size<maxSize ? s->size : maxSize;
+	Size readSize = size;
 
 	SetFPos( flim->fRefNum, fsFromStart, FlimStreamGetOffset( flim, index ) );
-	readSize = s->size;
 	FSRead( flim->fRefNum, &readSize, dest );
-	if (readSize!=s->size)
+	if (readSize!=size)
 		Abort( "\pBad flim stream" );
 
 	return readSize;
@@ -127,26 +129,33 @@ static Ptr FlimReadStreamNewPtr( FlimPtr flim, int index )
 	Size s = flim->streams[index].size;
 	Ptr p = MyNewPtr( s );
 	assert( p!=NULL, "Not Enough Memory or bad file" );
-	FlimReadStream( flim, p, index );
+	FlimReadStream( flim, p, index, s );
 	return p;
 }
 
 //	-------------------------------------------------------------------
 
-static Size CountAccessEntries( short *toc, long frameCount, Size blockSize )
+	//	TRUE if a frame must go to a new block: the current one is full
+#define NEEDS_NEW_BLOCK( frames, currentSize, frameSize, blockSize ) \
+	((frames)!=0 && ((currentSize)+(frameSize)>=(blockSize) || (frames)==32767))
+
+static Size CountAccessEntries( unsigned short *toc, long frameCount, Size blockSize )
 {
 	Size blockCount = 1;
 	Size currentSize = 0;
+	long frames = 0;
 	long index;
 	
 	for (index = 0; index != frameCount; index++)
 	{
-		if (currentSize + toc[index] >= blockSize)
+		if (NEEDS_NEW_BLOCK( frames, currentSize, toc[index], blockSize ))
 		{
 			blockCount++;
 			currentSize = 0;
+			frames = 0;
 		}
 		currentSize += toc[index];
+		frames++;
 	}
 	
 	return blockCount;
@@ -154,9 +163,30 @@ static Size CountAccessEntries( short *toc, long frameCount, Size blockSize )
 
 //	-------------------------------------------------------------------
 
+	//	Tells why the flim can't be opened, and closes it. Returns NULL
+
+static FlimPtr FlimOpenFailed( FlimPtr flim, Str255 message )
+{
+#ifdef MINI_PLAYER
+	MessageStr( message );		//	It doesn't have the resources of our dialogs
+#else
+	ParamText( "\pError", message, "", "" );
+	UtilModalDialog( kDLOGErrorNonFatal );
+#endif
+	FlimDispos( flim );
+	return NULL;
+}
+
+//	-------------------------------------------------------------------
+//	Checks all that playback relies on: at interrupt time, it is too
+//	late to find out that the file is damaged
+//	-------------------------------------------------------------------
+
 static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 {
 	Size read_size;
+	Size file_size = 0;
+	Size movie_size = 0;	//	According to the table of contents
 	FlimPtr flim = (FlimPtr)NewPtrNoFail( sizeof( struct FlimRec ) );
 	int i;
 
@@ -179,10 +209,7 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 
 	if (maxBlockSize<=0)
 	{
-		ParamText( "\pError", "\pBuffer size are too small to play flims. Please correct in preferences.", "", "" );
-		UtilModalDialog( kDLOGErrorNonFatal );
-		FlimDispos( flim );
-		return NULL;
+		return FlimOpenFailed( flim, "\pBuffer size are too small to play flims. Please correct in preferences." );
 	}
 
 		//	Read fletcher, version and stream count
@@ -196,16 +223,18 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 	}
 
 		//	Check version
-	if (flim->version!=1)
+	if (read_size!=6 || flim->version!=1)
 	{
-		ParamText( "\pError", "\pFile corrupted or wrong version (expected version 1)", "", "" );
-		UtilModalDialog( kDLOGErrorNonFatal );
-		FlimDispos( flim );
-		return NULL;
+		return FlimOpenFailed( flim, "\pFile corrupted or wrong version (expected version 1)" );
 	}
 
+		//	This is how the stream offsets points to
+	flim->streamOffset = 1024 + 2 + 2 + flim->streamCount*(long)sizeof( struct FlimStream );
+	GetEOF( fRefNum, &file_size );
+
 		//	Read streams, and place them by type. We ignore the types we
-		//	don't know. An empty stream is the same as no stream
+		//	don't know. An empty stream is the same as no stream, and so is
+		//	one that isn't completely in the file
 	for (i=0;i!=kFlimStreamCount;i++)
 		flim->streams[i].size = 0;
 
@@ -213,10 +242,15 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 	{
 		struct FlimStream stream;
 		short type;
+		Size available = file_size-flim->streamOffset;
 
 		read_size = sizeof( stream );
 		if (FSRead( fRefNum, &read_size, &stream )!=noErr)
 			break;		//	Truncated: a stream we need will be missing
+
+		if (stream.offset<0 || stream.offset>available
+			|| stream.size<0 || stream.size>available-stream.offset)
+			continue;
 
 		type = stream.type;
 		if (type>=0 && type<kFlimStreamCount && flim->streams[type].size==0)
@@ -224,53 +258,50 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 	}
 
 		//	The others are optional
-	if (flim->streams[kFlimStreamInfo].size==0
+	if (flim->streams[kFlimStreamInfo].size<16
 		|| flim->streams[kFlimStreamFlim].size==0
 		|| flim->streams[kFlimStreamToc].size==0)
 	{
-		ParamText( "\pError", "\pFile is incomplete (no info, movie or table of contents)", "", "" );
-		UtilModalDialog( kDLOGErrorNonFatal );
-		FlimDispos( flim );
-		return NULL;
+		return FlimOpenFailed( flim, "\pFile is incomplete (no info, movie or table of contents)" );
 	}
-
-		//	This is how the stream offsets points to
-	flim->streamOffset = 1024 + 2 + 2 + flim->streamCount*(long)sizeof( struct FlimStream );
 
 		//	Read info
 	{
-		int res = FlimReadStream( flim, &flim->info, kFlimStreamInfo );
+		Size res = FlimReadStream( flim, &flim->info, kFlimStreamInfo, sizeof( flim->info ) );
 
 			//	Old flims don't have the codec list, so we force it to "all reasonable"
-		if (res==16)
+		if (res<sizeof( flim->info ))
 		{	//	1c = 11100 => Copy + Invert + Z32, no Z16, no NULL
 			flim->info.codecs = 0x0000001CL;
 		}
 	}
 
+		//	The table of contents has 2 bytes per frame
+	if (flim->info.width<=0 || flim->info.height<=0
+		|| flim->info.frameCount<=0
+		|| flim->info.frameCount>flim->streams[kFlimStreamToc].size/2)
+		return FlimOpenFailed( flim, "\pFile is corrupted (wrong size or number of frames)" );
+
 	{
-		short *toc;
+		unsigned short *toc;	//	Size of each frame
 		Size index;
 		Size currentSize;
 		long frameCount;
 		Size blockIndex = 0;
 
-		toc = (short *)FlimReadStreamNewPtr( flim, kFlimStreamToc );
+		toc = (unsigned short *)FlimReadStreamNewPtr( flim, kFlimStreamToc );
 
 #ifndef MINI_PLAYER // Miniplayer don't support network play for now
 		if (PreferencesGetSingleFrameReadAhead())
 		{	//	We build an access table with a single frame
-			int l = flim->info.frameCount;
-			struct AccessItem *p = (struct AccessItem *)NewPtrNoFail( sizeof(struct AccessItem)*l );
-			short *q = toc;
+			long l = flim->info.frameCount;
+			struct AccessItem *p = (struct AccessItem *)MyNewPtr( sizeof(struct AccessItem)*l );
+			unsigned short *q = toc;
 
 			if (!p)
 			{
-				ParamText( "\pError", "\pNot enough memory to load this flim in network mode.", "", "" );
-				UtilModalDialog( kDLOGErrorNonFatal );
 				MyDisposPtr( (Ptr)toc );
-				FlimDispos( flim );
-				return NULL;
+				return FlimOpenFailed( flim, "\pNot enough memory to load this flim in network mode." );
 			}
 			
 			flim->accessTable = p;
@@ -281,6 +312,7 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 			{
 				p->frameCount = 1;
 				p->blockSize = *q++;
+				movie_size += p->blockSize;
 				p++;
 			}
 		}
@@ -297,7 +329,7 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 			{
 			
 				//	If we need to go to the next block, so be it
-				if (currentSize+toc[index]>=flim->blockSize)
+				if (NEEDS_NEW_BLOCK( frameCount, currentSize, toc[index], flim->blockSize ))
 				{
 					frameCount = 0;
 					currentSize = 0;
@@ -307,13 +339,11 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 				frameCount++;
 				flim->accessTable[blockIndex].frameCount = frameCount;
 				currentSize += toc[index];
+				movie_size += toc[index];
 				if (currentSize>flim->blockSize)
 				{
-					ParamText( "\pError", "\pBuffer size is too small to load this flim. Please change buffer size in Preferences.", "", "" );
-					UtilModalDialog( kDLOGErrorNonFatal );
 					MyDisposPtr( (Ptr)toc );
-					FlimDispos( flim );
-					return NULL;
+					return FlimOpenFailed( flim, "\pBuffer size is too small to load this flim. Please change buffer size in Preferences." );
 				}
 				flim->accessTable[blockIndex].blockSize = currentSize;
 			}
@@ -322,6 +352,9 @@ static FlimPtr FlimOpen( short fRefNum, Size maxBlockSize )
 		}
 		MyDisposPtr( (Ptr)toc );
 	}
+
+	if (movie_size>flim->streams[kFlimStreamFlim].size)
+		return FlimOpenFailed( flim, "\pFile is corrupted (wrong table of contents)" );
 
 		//	Read the type of the initial frame, if any (see kFlimInitialLoopPoint)
 	flim->initialType = kFlimInitialFormatRaw;
@@ -451,14 +484,14 @@ Size FlimGetBlockCount( FlimPtr flim )
 
 //	-------------------------------------------------------------------
 
-int FlimGetBlockFrameCount( FlimPtr flim, int index )
+int FlimGetBlockFrameCount( FlimPtr flim, long index )
 {
 	return flim->accessTable[index].frameCount;
 }
 
 //	-------------------------------------------------------------------
 
-Size FlimGetBlockSize( FlimPtr flim, int index )
+Size FlimGetBlockSize( FlimPtr flim, long index )
 {
 	return flim->accessTable[index].blockSize;
 }
@@ -567,9 +600,9 @@ Boolean FlimReadInitialFrame( FlimPtr flim, short *width, short *height, Ptr *pi
 //	SEEK POINTS
 //	-------------------------------------------------------------------
 
-int FlimSeekFrame( FlimPtr flim, long frame, short *skip )
+long FlimSeekFrame( FlimPtr flim, long frame, short *skip )
 {
-	int index = 0;
+	long index = 0;
 	Size offset = 0;
 	OSErr err;
 

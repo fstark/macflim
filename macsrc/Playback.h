@@ -52,7 +52,7 @@ enum
 struct BlockRecord
 {
 	short status;			//	The status of this block
-	short index;			//	Index in the file currently loaded in
+	long index;				//	Index in the file currently loaded in
 
 	short ticks;			//	The current tick count
 	FrameDataPtr sound;		//	The current sound
@@ -83,7 +83,6 @@ typedef enum
 extern BlockPtr gPlaybackBlock;
 
 ePlayResult BlockWaitPlayed( BlockPtr blk );
-void BlockKill( BlockPtr blk );
 BlockPtr GetOtherBlock( BlockPtr blk );
 BlockPtr GetFirstBlock( void );
 
@@ -181,6 +180,10 @@ ePlayResult PlaybackRequest( void );
 	//	The interrupt has stopped (stop requested, or the stop key)
 Boolean PlaybackIsStopped( void );
 
+	//	For an interrupt routine that can't ask to be called again: ends the
+	//	playback (no dialog and no ExitToShell at interrupt time)
+void PlaybackFail( void );
+
 typedef enum
 {
 	kFrameReady,	//	gPlaybackBlock has a frame to play
@@ -216,7 +219,7 @@ ePlayResult FlimSyncPlay( FlimPtr flim, short playback_left, short playback_top 
 
 BlockPtr FlimInitBlock( FlimPtr flim, Ptr block );
 void FlimDispos( FlimPtr flim );
-void FlimReadBlock( FlimPtr flim, int index, BlockPtr blk );
+void FlimReadBlock( FlimPtr flim, long index, BlockPtr blk );
 
 typedef void (*PlaybackControlFunc)( void );
 

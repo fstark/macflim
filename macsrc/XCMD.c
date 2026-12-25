@@ -31,7 +31,7 @@ long x;
 long y;
 Boolean loop;		//	Should we loop?
 Boolean sound;		//	Should we play sound?
-Boolean mouse;		//	Stop on mouse?
+Boolean mouse;		//	Stop on mouse? #### Not used: the mouse always stops
 
 const char *error = NULL;
 
@@ -137,7 +137,15 @@ static void ReturnXCMDValue( XCmdBlockPtr params, const char *val )
 static void ParseXCMDArguments( XCmdBlockPtr params )
 {
 	int index = 0;
-	
+
+	//	Globals keep the values of the previous call
+	error = NULL;
+	x = 0;
+	y = 0;
+	loop = false;
+	sound = true;
+	mouse = true;
+
 	//	Filename
 	if (!ArgGetString( params, index, fileName, "\pSample" ))
 	{
@@ -175,10 +183,8 @@ static void ParseXCMDArguments( XCmdBlockPtr params )
 	if (ArgIsOption( params, index, "\ploop", &loop))
 		index++;
 
-	sound = true;
-
 	//	Parse sound
-	if (ArgIsOption( params, index, "\psound", &loop))
+	if (ArgIsOption( params, index, "\psound", &sound))
 		index++;
 
 	//	Parse mouse
@@ -275,6 +281,7 @@ pascal void main( XCmdBlockPtr params )
 	ScreenDispos( gScreen );
 	ShowCursor();
 	DisposBuffer();
+	DisposPreferences();
 	DisposUtilities();
 
 //	DebugMem();

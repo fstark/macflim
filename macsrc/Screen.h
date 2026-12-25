@@ -22,6 +22,7 @@ struct ScreenRecord
 
 		//	Flim dependent data
 	Boolean ready;		//	Ready to decode a flim
+	Boolean badCodec;	//	The flim has a codec we don't know: we stopped drawing
 
 	short flim_width;
 	short flim_height;

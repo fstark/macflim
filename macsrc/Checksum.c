@@ -14,65 +14,43 @@
 
 #define WRONG_FLETCHER	0xffff
 
+static OSErr ChecksumFlimOpen( Str255 fName, short vRefNum, long dirID, short *fRefNum )
+{
+	HParamBlockRec pb;
+	OSErr err;
+
+	pb.ioParam.ioCompletion = NULL;
+	pb.ioParam.ioNamePtr = fName;
+	pb.ioParam.ioVRefNum = vRefNum;
+	pb.ioParam.ioPermssn = fsRdPerm;
+	pb.ioParam.ioMisc = NULL;
+	pb.fileParam.ioDirID = dirID;
+	err = PBHOpen( &pb, FALSE );
+
+	*fRefNum = pb.ioParam.ioRefNum;
+	return err;
+}
+
 static OSErr ChecksumFlimGet( Str255 fName, short vRefNum, long dirID, unsigned short *fletcher )
 {
 	OSErr err;
 	short fRefNum;
+	long read_size = 2;
+
 	*fletcher = WRONG_FLETCHER;
 
-		//	Open flim
-	if (FALSE)
-	{		//	MFS
-		ParamBlockRec pb;
-
-		//printf( "FlimOpenByName %d %s\n", vRefNum, fName );
-
-		pb.ioParam.ioCompletion = NULL;
-		pb.ioParam.ioNamePtr = fName;
-		pb.ioParam.ioVRefNum = vRefNum;
-		pb.ioParam.ioVersNum = 0;
-		pb.ioParam.ioPermssn = fsRdPerm;
-		pb.ioParam.ioMisc = NULL;
-		err = PBOpen( &pb, FALSE );
-		fRefNum = pb.ioParam.ioRefNum;
-	}
-	else
-	{		//	HFS
-		HParamBlockRec pb;
-
-		//printf( "FlimOpenByName %d %s\n", vRefNum, fName );
-
-		pb.ioParam.ioCompletion = NULL;
-		pb.ioParam.ioNamePtr = fName;
-		pb.ioParam.ioVRefNum = vRefNum;
-//		pb.ioParam.ioVersNum = 0;
-		pb.ioParam.ioPermssn = fsRdPerm;
-		pb.ioParam.ioMisc = NULL;
-		pb.fileParam.ioDirID = dirID;
-		err = PBHOpen( &pb, FALSE );
-
-		fRefNum = pb.ioParam.ioRefNum;
-	}
+	err = ChecksumFlimOpen( fName, vRefNum, dirID, &fRefNum );
 	if (err!=noErr)
 		return err;
 
-		//	Skip first Kb of comments
+		//	At the end of the first Kb of comments
 	err = SetFPos( fRefNum, fsFromStart, 1022 );
-	if (err!=noErr)
-		return err;
-
-	{
-			//	Read Fletcher-16
-		long read_size = 2;
+	if (err==noErr)
 		err = FSRead( fRefNum, &read_size, fletcher );
-		CheckErr( err, "FSRead" );
-	}
 
-	err = FSClose( fRefNum );
-	if (err!=noErr)
-		return -1;
-	
-	return noErr;
+	FSClose( fRefNum );
+
+	return err;
 }
 
 //	-------------------------------------------------------------------
@@ -164,51 +142,18 @@ static Boolean ChecksumFlimPerformDialog( Str255 fName, short vRefNum, long dirI
 	//	Check integrity by 20K blocks
 #define BUFFER_SIZE 20000
 
-		//	Open flim
-	if (FALSE)
-	{		//	MFS
-		ParamBlockRec pb;
-
-		//printf( "FlimOpenByName %d %s\n", vRefNum, fName );
-
-		pb.ioParam.ioCompletion = NULL;
-		pb.ioParam.ioNamePtr = fName;
-		pb.ioParam.ioVRefNum = vRefNum;
-		pb.ioParam.ioVersNum = 0;
-		pb.ioParam.ioPermssn = fsRdPerm;
-		pb.ioParam.ioMisc = NULL;
-		err = PBOpen( &pb, FALSE );
-		fRefNum = pb.ioParam.ioRefNum;
+	err = ChecksumFlimOpen( fName, vRefNum, dirID, &fRefNum );
+	if (err!=noErr)
+	{
+		ErrorCannotOpenFlimFile( err, (void*)fName, vRefNum, dirID );
+		return FALSE;
 	}
-	else
-	{		//	HFS
-		HParamBlockRec pb;
-
-		//printf( "FlimOpenByName %d %s\n", vRefNum, fName );
-
-		pb.ioParam.ioCompletion = NULL;
-		pb.ioParam.ioNamePtr = fName;
-		pb.ioParam.ioVRefNum = vRefNum;
-//		pb.ioParam.ioVersNum = 0;
-		pb.ioParam.ioPermssn = fsRdPerm;
-		pb.ioParam.ioMisc = NULL;
-		pb.fileParam.ioDirID = dirID;
-		err = PBHOpen( &pb, FALSE );
-
-		fRefNum = pb.ioParam.ioRefNum;
-	}
-#ifdef VERBOSE
-	printf( "%#s in %d\n", fName, vRefNum );
-#endif
-	CheckErr( err, "Open" );
 
 		//	Get file size
-	err = GetEOF( fRefNum, &total_size );
-	CheckErr( err, "GetEOF" );
+	GetEOF( fRefNum, &total_size );
 
 		//	Skip first Kb of comments
-	err = SetFPos( fRefNum, fsFromStart, 1024 );
-	CheckErr( err, "SetFPos" );
+	SetFPos( fRefNum, fsFromStart, 1024 );
 
 	fletcher = 0;
 	
@@ -225,6 +170,13 @@ static Boolean ChecksumFlimPerformDialog( Str255 fName, short vRefNum, long dirI
 
 	//	Allocate late, to reduce memory fragmentation
 	theBuffer = (unsigned short *)MyNewPtr( BUFFER_SIZE );
+	if (!theBuffer)
+	{
+		FSClose( fRefNum );
+		DisposDialog( theProgress );
+		MessageStr( "\pNot enough memory to check this flim" );
+		return FALSE;
+	}
 
 	while (1)
 	{
@@ -233,7 +185,13 @@ static Boolean ChecksumFlimPerformDialog( Str255 fName, short vRefNum, long dirI
 		read_size = BUFFER_SIZE;
 		err = FSRead( fRefNum, &read_size, theBuffer );
 		if (err!=noErr && err!=eofErr)
-			CheckErr( err, "FSRead" );
+		{
+			FSClose( fRefNum );
+			MyDisposPtr( theBuffer );
+			DisposDialog( theProgress );
+			Error( "\pCannot read the flim", err );
+			return FALSE;
+		}
 
 		size += read_size;
 
@@ -262,8 +220,11 @@ static Boolean ChecksumFlimPerformDialog( Str255 fName, short vRefNum, long dirI
 		}
 	};
 
-done:
 	FSClose( fRefNum );
+
+		//	Modulo 65535, 0xffff is 0: we may find one, flimmaker writes the other
+	if (fletcher==0xffff)
+		fletcher = 0;
 
 	if (theBuffer) MyDisposPtr( theBuffer );
 

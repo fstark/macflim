@@ -78,22 +78,16 @@ void FlimSeekStart( FlimPtr flim );
 Size FlimGetBlockCount( FlimPtr flim );
 
 //	-------------------------------------------------------------------
-//	Max block size of the flim
-//	-------------------------------------------------------------------
-
-Size FlimGetMaxBlockSize( FlimPtr flim );
-
-//	-------------------------------------------------------------------
 //	Number of frames in that block (for sync playback)
 //	-------------------------------------------------------------------
 
-int FlimGetBlockFrameCount( FlimPtr flim, int index );
+int FlimGetBlockFrameCount( FlimPtr flim, long index );
 
 //	-------------------------------------------------------------------
 //	Size of the block (for sync playback)
 //	-------------------------------------------------------------------
 
-Size FlimGetBlockSize( FlimPtr flim, int index );
+Size FlimGetBlockSize( FlimPtr flim, long index );
 
 //	-------------------------------------------------------------------
 //	Get file ref num (for playback) -- #### TO BE REMOVED
@@ -210,7 +204,7 @@ Boolean FlimSeekFind( FlimPtr flim, long targetTick, Boolean forward, Ptr buffer
 	//	Index of the block that holds frame, and number of frames before it
 	//	in that block (*skip). Places the file at the start of that block, for
 	//	FlimReadBlock
-int FlimSeekFrame( FlimPtr flim, long frame, short *skip );
+long FlimSeekFrame( FlimPtr flim, long frame, short *skip );
 
 
 

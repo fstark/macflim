@@ -115,6 +115,10 @@ void DisposPreferences( void )
 	{
 		HUnlock( sPrefHdl );
 		ReleaseResource( sPrefHdl );
+		if (ResError()!=noErr)		//	Not a resource: the default preferences
+			DisposHandle( sPrefHdl );
+		sPrefHdl = NULL;
+		sPreferences = NULL;
 	}
 }
 
@@ -230,12 +234,16 @@ void PreferenceInit( void )
 		//	Mmmm. Need to update the preferences.
 		if (sPreferences->version!=kPrefVersion)
 		{
+			int i;
+
 			HUnlock( sPrefHdl );
 			SetHandleSize( sPrefHdl, sizeof( PreferenceRecord ) );
 			HLock( sPrefHdl );
 			sPreferences = *((PreferencePtr*)sPrefHdl);
 
 				//	We have a new version of preferences, let's re-create them
+			for (i=0;i!=sizeof( PreferenceRecord );i++)
+				(*sPrefHdl)[i] = 0;
 			PreferenceDefault();
 			PreferenceSave();
 		}
