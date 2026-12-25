@@ -12,7 +12,7 @@ Defects, simplifications and improvements found in the Mac player (`macsrc/`), t
 
 No Mac code was run: every `macsrc/` item is [read] or [check].
 
-IDs (`M1`, `E1`, `S1`...) are only for reference in this file.
+IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 ## Before you start
 
@@ -22,18 +22,16 @@ IDs (`M1`, `E1`, `S1`...) are only for reference in this file.
 - On the Mac, black is 1. A flim without a starting image starts from an all-black screen (0xFF).
 - THINK C: `int` is 16 bits, `long` and `Size` are 32. Many Mac defects below come from this.
 - Mac code that runs at interrupt time (VBL tasks, sound callbacks) can't allocate memory, show a dialog or quit.
-- **Clean before you build a release** (E1).
 
 ## What to do first
 
 | Order | Item | Why |
 |---|---|---|
-| 1 | E1 build flags | A `flimmaker` 6 to 7 times slower, from following AGENTS.md. Small Makefile fix. |
-| 2 | M1 invert misses the last line | Wrong pixels on every full-width Mac. One-line fix. |
-| 3 | M2 Play All stops after one flim | Visible feature broken. |
-| 4 | M3, M4, M5 | Wrong file modified, address 0 accessed, memory reservation wrong. |
-| 5 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
-| 6 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
+| 1 | M1 invert misses the last line | Wrong pixels on every full-width Mac. One-line fix. |
+| 2 | M2 Play All stops after one flim | Visible feature broken. |
+| 3 | M3, M4, M5 | Wrong file modified, address 0 accessed, memory reservation wrong. |
+| 4 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
+| 5 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
 
 ---
 
@@ -124,19 +122,6 @@ IDs (`M1`, `E1`, `S1`...) are only for reference in this file.
 
 ## Defects
 
-### High
-
-**E1. The optimised build is easily lost [run].** Only the `release` target sets `-O3`, and all targets share the same `.o` files. `make unit_tests && ./unit_tests` (what AGENTS.md asks for) followed by `make` reuses the unoptimised objects:
-
-| 10 s of `samples/Sweet_Dreams.mp4` | after `unit_tests` | clean `-O3` |
-|---|---|---|
-| `--profile se30` | 18.4 s CPU | 2.9 s CPU |
-| `--profile plus` | 17.7 s CPU | 2.5 s CPU |
-
-`make tools` never uses `-O3` for the objects it compiles itself. Fix: put `-O3` in the default flags and give `debug` and `coverage` their own object directories.
-
-**The two builds also write different flims [run]** (1,524,104 and 1,525,556 bytes): on arm64, GCC merges multiplications and additions when optimising, which changes the rounding in the ditherer. With `-ffp-contract=off`, the `-O0` and `-O3` flims are identical. That flag is worth adding: it makes reference files usable whatever the optimisation, and may allow one reference for several platforms (not tested on x86; `pow` can still differ). Its cost in speed was not measured.
-
 ### Medium
 
 **E3. Crashes on bad or unusual input [run].**
@@ -203,8 +188,8 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 
 - **Memory [run].** About 7 MB per second of video with `plus` (143 MB for 10 s, 212 MB for 20 s), so roughly 1.7 GB for 4 minutes by extrapolation. Each `frame` keeps its `target` and `result` bitmaps to the end, and `result.frames = pass.frames()` (`encode_images.cpp:78`, `:134`) copies everything. First step: move instead of copying. Then give frames to the writers as they are made and drop the bitmaps.
 - **Speed.** An unoptimised profile is dominated by `grayscale::at` and iterators. Profile a clean `-O3` build before changing anything. Likely candidates: the assert in each `at()` (asserts stay on in release), and filters that go through images by columns.
-- **Tests.** The 521 unit tests pass. What they lack, given the defects above: complete runs with odd videos (120 fps, limited range, variable rate, very large), a comparison of the encoder's screen with a decoded file, and a `macos-arm64` reference.
-- The macOS and x86 CI workflows only run by hand, so `flimmaker` isn't built on macOS for pull requests.
+- **Tests.** The 521 unit tests pass. What they lack, given the defects above: complete runs with odd videos (120 fps, limited range, variable rate, very large), and a comparison of the encoder's screen with a decoded file. The two x86_64 references in `tests/` are older than 2.1.0 and no longer match: make them again (`make test-reference`). Since `-ffp-contract=off`, one reference may be enough for all platforms (not tested on x86).
+- The macOS and x86 CI workflows only run by hand, so `flimmaker` isn't built on macOS for pull requests, and nobody noticed that the references were out of date.
 
 ---
 
@@ -326,7 +311,6 @@ These need a new player: older ones can't play them. With a fixed byte rate, the
 
 In a copy of `src/`, with GCC 14 on Apple Silicon. To repeat them:
 
-- E1: `make clean && make unit_tests && make`, then `time ../flimmaker samples/Sweet_Dreams.mp4 --from 55 --duration 10 --profile se30 --flim a.flim`. Same after `make clean && make`. Compare flims from byte 1024 on: the header holds the command line.
 - E3, E5: videos made with ffmpeg's `testsrc` (`rate=120`) and `color` (`black`, `white`) sources, with `--pgm-target 'p-{:03}.pgm'`.
 - E4: random noise at 640x480, `rate=0.5`, `--width 640 --height 480`, then `--check-seek` on the flim.
 - S1, S3 to S6: a small Python UDP client talking to `flimstreamer`.

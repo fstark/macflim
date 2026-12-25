@@ -54,6 +54,9 @@ release/debug-*.png
 MacFlimData.dsk
 
 
+# Objects and programs made by src/Makefile
+src/build/
+
 # Output of release/build-maxivmac.sh
 release/build/
 
