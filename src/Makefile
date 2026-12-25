@@ -64,7 +64,7 @@ test-reference: release
 	cd ../tests && bash run_tests.sh --make-reference
 
 # List of object files
-OBJS = grayscale.o writer.o ruler.o watermark.o imgcompress.o filesystem_reader.o ffmpeg_reader.o flimmaker.o common.o flim.o subtitles.o flimutil.o dithering_parameters.o pass_encoder.o encode_images.o encode_frame.o decoder.o profile.o flimencoder.o cmdline.o
+OBJS = grayscale.o writer.o ruler.o watermark.o imgcompress.o filesystem_reader.o ffmpeg_reader.o flimmaker.o common.o flim.o subtitles.o flimutil.o dithering_parameters.o pass_encoder.o encode_images.o encode_frame.o decoder.o profile.o flimencoder.o cmdline.o seek.o
 
 # Include the dependency files
 -include $(OBJS:.o=.d)
@@ -79,11 +79,11 @@ TEST_OBJS = test/test_main.o test/test_common.o test/test_imgcompress.o test/tes
             test/test_packzmap.o test/test_flim_file.o test/test_flim_errors.o test/test_grayscale_conversions.o test/test_grayscale_filters.o \
             test/test_dithering_parameters.o test/test_watermark.o test/test_subtitles.o test/test_grayscale_io.o \
             test/test_cmdline.o test/test_pass_encoder.o test/test_encode_images.o test/test_flimencoder.o \
-            test/test_filesystem_reader.o test/test_audio_sample.o test/test_encode_frame.o test/test_decoder.o test/test_client_state_tracker.o test/test_streaming_loop.o test/test_adaptive_rate_controller.o test/test_protocol.o test/test_streaming_session.o test/test_udp_transport.o test/test_stubs.o
+            test/test_filesystem_reader.o test/test_audio_sample.o test/test_encode_frame.o test/test_decoder.o test/test_client_state_tracker.o test/test_streaming_loop.o test/test_adaptive_rate_controller.o test/test_protocol.o test/test_streaming_session.o test/test_udp_transport.o test/test_stubs.o test/test_seek.o
 TEST_SHARED_OBJS = common.o imgcompress.o ruler.o profile.o grayscale.o \
                    dithering_parameters.o watermark.o flim.o subtitles.o \
                    cmdline.o pass_encoder.o encode_images.o encode_frame.o decoder.o streaming/client_state_tracker.o streaming/adaptive_rate_controller.o streaming/protocol.o streaming/streaming_session.o streaming/flim_source.o streaming/udp_transport.o flimutil.o \
-                   ffmpeg_reader.o filesystem_reader.o flimencoder.o writer.o
+                   ffmpeg_reader.o filesystem_reader.o flimencoder.o writer.o seek.o
 
 -include $(TEST_OBJS:.o=.d)
 

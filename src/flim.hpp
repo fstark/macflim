@@ -25,7 +25,8 @@ enum class component_type : uint16_t
     movie = 1,
     toc = 2,
     poster = 3,
-    initial = 4
+    initial = 4,
+    seek = 5
 };
 
 //  --- Initial frame component: 2-byte type field ---
@@ -48,7 +49,7 @@ struct component_entry
 
     [[nodiscard]] const char *type_name() const
     {
-        static constexpr const char *names[] = {"info", "movie", "toc", "poster", "initial"};
+        static constexpr const char *names[] = {"info", "movie", "toc", "poster", "initial", "seek"};
         return type < std::size(names) ? names[type] : "unknown";
     }
 };
@@ -184,6 +185,11 @@ class flim
     //  --- Building ---
 
     void add_component(component_type type, const std::vector<uint8_t> &data);
+
+    //  Replaces the component of that type, or adds it. The player wants component i to be of
+    //  type i: missing components before it are added empty (an empty initial frame is no
+    //  initial frame). Throws if the components are not in that order
+    void set_component(component_type type, const std::vector<uint8_t> &data);
 
     //  Adds the flim info component
     void add(const flim_info &fi);

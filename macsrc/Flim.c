@@ -48,6 +48,7 @@ typedef enum
 	kFlimStreamToc = 2,
 	kFlimStreamPoster = 3,
 	kFlimStreamInitial = 4,
+	kFlimStreamSeek = 5,
 	
 	kFlimStreamDummy = 256	//	To make sure the compiler uses a short to store the enum
 }	eFlimStreamType;
@@ -556,7 +557,185 @@ Boolean FlimReadInitialFrame( FlimPtr flim, short *width, short *height, Ptr *pi
 	return TRUE;
 }
 
+//	-------------------------------------------------------------------
+//	SEEK POINTS
+//	-------------------------------------------------------------------
+
+int FlimSeekFrame( FlimPtr flim, long frame, short *skip )
+{
+	int index = 0;
+	Size offset = 0;
+	OSErr err;
+
+	while (index<flim->blockCount-1 && frame>=flim->accessTable[index].frameCount)
+	{
+		frame -= flim->accessTable[index].frameCount;
+		offset += flim->accessTable[index].blockSize;
+		index++;
+	}
+
+	err = SetFPos( flim->fRefNum, fsFromStart, FlimStreamGetOffset( flim, kFlimStreamFlim )+offset );
+	assert( err==noErr, "FlimSeekFrame" );
+
+	*skip = frame;
+	return index;
+}
+
 #ifndef MINI_PLAYER
+
+Boolean FlimHasSeekPoints( FlimPtr flim )
+{
+	if (flim->streamCount <= kFlimStreamSeek)
+		return FALSE;
+
+	return flim->streams[kFlimStreamSeek].size >= 8;
+}
+
+struct SeekHeader
+{
+	short format;		//	0: z32 video data packed with PackBits
+	short reserved;
+	long count;
+};
+
+struct SeekEntry
+{
+	long frame;
+	long tick;
+	long packedSize;
+	long unpackedSize;
+};
+
+#define kSeekEntriesPerRead 32
+
+//	PackBits, as the toolbox's (which may only do 127 bytes at a time)
+static void SeekUnpack( unsigned char *src, Size srcSize, unsigned char *dst, Size dstSize )
+{
+	unsigned char *end = dst+dstSize;
+	short n;
+
+	while (dst<end && srcSize>0)
+	{
+		n = *(signed char *)src++;
+		srcSize--;
+		if (n>=0)
+		{
+			n++;
+			srcSize -= n;
+			while (n-- && dst<end)
+				*dst++ = *src++;
+		}
+		else if (n!=-128)
+		{
+			n = 1-n;
+			srcSize--;
+			while (n-- && dst<end)
+				*dst++ = *src;
+			src++;
+		}
+	}
+}
+
+Boolean FlimSeekFind( FlimPtr flim, long targetTick, Boolean forward, Ptr buffer, Size bufferSize, struct FlimSeek *seek )
+{
+	struct SeekHeader header;
+	struct SeekEntry entries[kSeekEntriesPerRead];
+	struct SeekEntry landing;		//	Where we start playing
+	struct SeekEntry drawn;			//	The seek point before it, to draw
+	struct SeekEntry previous;		//	The one before the entry being looked at
+	long drawnOffset = 0;			//	Offset of the data of drawn
+	long previousOffset = 0;
+	long dataOffset = 0;			//	Offset of the data of the entry being looked at
+	Boolean found = FALSE;
+	Boolean done = FALSE;
+	Size streamStart;
+	Size readSize;
+	long base;
+	short n;
+	short i;
+	OSErr err;
+
+	if (!FlimHasSeekPoints( flim ))
+		return FALSE;
+
+	streamStart = FlimStreamGetOffset( flim, kFlimStreamSeek );
+	err = SetFPos( flim->fRefNum, fsFromStart, streamStart );
+	readSize = sizeof( header );
+	if (!err)
+		err = FSRead( flim->fRefNum, &readSize, &header );
+	if (err || readSize!=sizeof( header ) || header.format!=0)
+		return FALSE;
+
+		//	The start of the flim is a seek point at frame 0, with no data
+	previous.frame = previous.tick = previous.packedSize = previous.unpackedSize = 0;
+
+		//	Entries are sorted: read them in chunks until we know
+	for (base=0;base<header.count && !done;base+=n)
+	{
+		n = header.count-base>kSeekEntriesPerRead ? kSeekEntriesPerRead : header.count-base;
+		readSize = n*(long)sizeof( struct SeekEntry );
+		err = FSRead( flim->fRefNum, &readSize, entries );
+		if (err || readSize!=n*(long)sizeof( struct SeekEntry ))
+			return FALSE;
+
+		for (i=0;i!=n && !done;i++)
+		{
+			struct SeekEntry *e = entries+i;
+
+			if (forward ? e->tick>=targetTick : e->tick<=targetTick)
+			{
+				landing = *e;
+				drawn = previous;
+				drawnOffset = previousOffset;
+				found = TRUE;
+				if (forward)
+					done = TRUE;
+			}
+			else if (!forward)
+				done = TRUE;
+
+			previous = *e;
+			previousOffset = dataOffset;
+			dataOffset += e->packedSize;
+		}
+	}
+
+	if (!found)
+	{
+		if (forward)
+			return FALSE;	//	Nothing after the target
+
+			//	Before the first seek point: the start of the flim
+		seek->fromFrame = seek->toFrame = seek->toTick = 0;
+		seek->dataSize = 0;
+		return TRUE;
+	}
+
+	seek->fromFrame = drawn.frame;
+	seek->toFrame = landing.frame;
+	seek->toTick = landing.tick;
+	seek->dataSize = drawn.unpackedSize;
+
+	if (drawn.unpackedSize==0)
+		return TRUE;	//	The start of the flim
+
+		//	Read the packed data at the end of the buffer, and unpack it at its start
+	if (drawn.packedSize+drawn.unpackedSize>bufferSize)
+		return FALSE;
+
+	err = SetFPos( flim->fRefNum, fsFromStart,
+		streamStart+sizeof( header )+header.count*sizeof( struct SeekEntry )+drawnOffset );
+	readSize = drawn.packedSize;
+	if (!err)
+		err = FSRead( flim->fRefNum, &readSize, buffer+bufferSize-drawn.packedSize );
+	if (err || readSize!=drawn.packedSize)
+		return FALSE;
+
+	SeekUnpack( (unsigned char *)buffer+bufferSize-drawn.packedSize, drawn.packedSize,
+		(unsigned char *)buffer, drawn.unpackedSize );
+
+	return TRUE;
+}
 
 //	-------------------------------------------------------------------
 

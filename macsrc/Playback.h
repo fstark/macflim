@@ -76,7 +76,8 @@ typedef enum
 	kRestart,
 	kFileError,		//	File was not a FLIM
 	kScreenError,	//	Cannot find a B&W screen to play
-	kCodecError		//	Don't know how to decode the flim
+	kCodecError,	//	Don't know how to decode the flim
+	kSeek			//	The user asked to move in the flim (never returned by PlayFlim)
 }	ePlayResult;
 
 extern BlockPtr gPlaybackBlock;
@@ -156,9 +157,13 @@ void PlaybackLeave( void );
 //	while it waits, as the interrupt can run rarely (Sound Driver
 //	paths, when paused).
 //
-//	Stop and pause act at once. Skip, previous and restart need the
-//	disk: the playback freezes (silence) until the main loop acts on
+//	Stop and pause act at once. Skip, previous, restart and seek need
+//	the disk: the playback freezes (silence) until the main loop acts on
 //	PlaybackRequest().
+//
+//	Seek (flims with seek points only): Left/Right arrows (ADB) or
+//	',' / '.' move 10 seconds back or forward (a minute with Shift),
+//	digits 0 to 9 go to 0% to 90% of the flim.
 //
 //	Mini MacFlim and the XCMD only have stop.
 //	-------------------------------------------------------------------
@@ -170,7 +175,7 @@ void PlaybackControlsReset( void );
 	//	BlockWaitPlayed() call it)
 void PlaybackReadControls( void );
 
-	//	What the user asked: kDone (nothing), kAbort, kSkip, kPrevious or kRestart
+	//	What the user asked: kDone (nothing), kAbort, kSkip, kPrevious, kRestart or kSeek
 ePlayResult PlaybackRequest( void );
 
 	//	The interrupt has stopped (stop requested, or the stop key)

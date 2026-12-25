@@ -56,6 +56,7 @@ Offset  Size   Content
 | 2 | TOC | Table of Contents — per-frame sizes (2 bytes each) |
 | 3 | Poster | Thumbnail image (PICT) |
 | 4 | InitialFrame | Optional initial framebuffer (applied before first decode) |
+| 5 | Seek | Optional seek points (only read when seeking, see below) |
 
 ### Info stream (`FlimInfo`)
 
@@ -195,6 +196,20 @@ The main loop does nothing but read blocks and wait. All frame decoding happens 
 For seamless looping, instead of terminating, the main loop seeks back to the start and reads block 0 into the free buffer, then jumps back to the steady-state loop.
 
 The main application only does this when the Loop preference is on, a single flim is played, and the flim's initial frame is marked as loop point (`FlimIsLoopPoint()`, see the initial frame component in `FORMAT.md`). Other flims restart from a cleared screen.
+
+### 5. Seeking
+
+In flims with seek points (see `FORMAT.md`), the arrows (ADB) or `,` and `.` move 10 seconds back or forward (a minute with Shift), and digits 0 to 9 go to 0% to 90% of the flim. Seeking lands on a seek point: forward, the first one at or after the target, otherwise the last one at or before it.
+
+A seek is a request, like restart: the interrupt reads the key (`PlaybackReadControls()`), computes the target tick from its position (`sFrame`, `sTick`, kept by `PlaybackNextFrame()`), and outputs silence. The main loop sees the request when its `FlimReadBlock()` is over, in `BlockWaitPlayed()`, and stops the playback as for any other request. With nothing playing and both buffers free, `SeekScreen()`:
+
+1. finds the seek point to land on and the one before it, reading the table of the seek component in chunks (`FlimSeekFind()`), and unpacks the one before at the start of buffer 1 (packed data read at its end);
+2. draws it with `ScreenUncompressFrame()`, or draws the start of the flim;
+3. replays the frames in between from buffer 0, without sound (`ReplayFrames()`).
+
+The main loop then starts the playback again at the frame of the seek point (`play_from`): `FlimSeekFrame()` gives the block holding it, and the frames of that block before it are skipped. A seek keeps the pause.
+
+If there is nowhere to go (forward past the last seek point), the playback starts again at `sFrame`, with no replay: the screen still shows what is before that frame.
 
 ---
 

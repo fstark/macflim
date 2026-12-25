@@ -31,10 +31,9 @@ IDs (`M1`, `E1`, `S1`...) are only for reference in this file.
 | 1 | E1 build flags | A `flimmaker` 6 to 7 times slower, from following AGENTS.md. Small Makefile fix. |
 | 2 | M1 invert misses the last line | Wrong pixels on every full-width Mac. One-line fix. |
 | 3 | M2 Play All stops after one flim | Visible feature broken. |
-| 4 | E2 start screen in the seek code | Fix before #80 is merged. |
-| 5 | M3, M4, M5 | Wrong file modified, address 0 accessed, memory reservation wrong. |
-| 6 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
-| 7 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
+| 4 | M3, M4, M5 | Wrong file modified, address 0 accessed, memory reservation wrong. |
+| 5 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
+| 6 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
 
 ---
 
@@ -138,8 +137,6 @@ IDs (`M1`, `E1`, `S1`...) are only for reference in this file.
 
 **The two builds also write different flims [run]** (1,524,104 and 1,525,556 bytes): on arm64, GCC merges multiplications and additions when optimising, which changes the rounding in the ditherer. With `-ffp-contract=off`, the `-O0` and `-O3` flims are identical. That flag is worth adding: it makes reference files usable whatever the optimisation, and may allow one reference for several platforms (not tested on x86; `pow` can still differ). Its cost in speed was not measured.
 
-**E2. Seek code starts from white instead of black [run].** `seek.cpp:172`, `start_screen()` creates a `replay_screen` filled with 0, which is white, although its own comment says black. For flims without a starting image, seek points and `--screen` are wrong. `--screen 0` on a flim made with `--initial-frame false` gives a white image. `--check-seek` can't see it: it uses the same function on both sides. Fix: fill with 0xFF, and test against `decoder.cpp`.
-
 ### Medium
 
 **E3. Crashes on bad or unusual input [run].**
@@ -195,7 +192,7 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 
 ## Simplifications
 
-- **One decoder.** `decoder.cpp` (`apply_delta`: converts the whole bitmap for each frame, asserts on bad data) and `seek.cpp` (`replay_screen`: in place, checks sizes, throws) do the same thing. Keep the second one, after E2, for tests, streaming and seeking.
+- **One decoder.** `decoder.cpp` (`apply_delta`: converts the whole bitmap for each frame, asserts on bad data) and `seek.cpp` (`replay_screen`: in place, checks sizes, throws) do the same thing. Keep the second one for tests, streaming and seeking.
 - **One flim reader.** The TOC and the starting image are parsed in `flimplayer.cpp`, `streaming/flim_source.cpp`, `flimutil.cpp` and `seek.cpp`. A small `flim_reader` (info, starting screen, frame N) would replace all four.
 - **One PackBits.** `imgcompress` has one that only the tests use, `seek.cpp` has another.
 - **Dead code:** `qhistogram.hpp` is never included. `frame_t` in `reader.hpp`, `packz32`, and the declarations of `test_*` in `common.hpp` are never used. `input_reader::next_sound` is only called by tests: real sound comes from `decode_audio` (`pass_encoder::next_sound` is another function, and used). `bit_ruler` is used only by its test.
@@ -330,7 +327,6 @@ These need a new player: older ones can't play them. With a fixed byte rate, the
 In a copy of `src/`, with GCC 14 on Apple Silicon. To repeat them:
 
 - E1: `make clean && make unit_tests && make`, then `time ../flimmaker samples/Sweet_Dreams.mp4 --from 55 --duration 10 --profile se30 --flim a.flim`. Same after `make clean && make`. Compare flims from byte 1024 on: the header holds the command line.
-- E2: `flimmaker x.mp4 --initial-frame false --flim x.flim`, then `flimmaker x.flim --screen 0 s.pgm`.
 - E3, E5: videos made with ffmpeg's `testsrc` (`rate=120`) and `color` (`black`, `white`) sources, with `--pgm-target 'p-{:03}.pgm'`.
 - E4: random noise at 640x480, `rate=0.5`, `--width 640 --height 480`, then `--check-seek` on the flim.
 - S1, S3 to S6: a small Python UDP client talking to `flimstreamer`.
