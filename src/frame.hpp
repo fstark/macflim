@@ -30,23 +30,20 @@ struct frame
         return max_size - (2 + ticks * 370 + 8 + 2) - margin;
     }
 
-    frame(size_t W, size_t H) : target{std::in_place, W, H}, result{std::in_place, W, H} {}
-
-    std::optional<bitmap> target; //  What we wanted to draw
-
     size_t ticks = 0;           //  Number of ticks grayscale is displayed
     std::vector<uint8_t> video; //  Encoded video delta
     std::vector<uint8_t> audio; //  Encoded audio
 
-    std::optional<bitmap> result; //  What we actually drew
-
-    frame(const bitmap &s, const size_t t, const std::vector<uint8_t> &v, const std::vector<uint8_t> &a,
-          const bitmap &r)
-        : target{s}, ticks{t}, video{v}, audio{a}, result{r}
-    {
-    }
+    //  Only with encoding_settings::keep_screens: for a whole video, they take far more memory than the rest
+    std::optional<bitmap> target = std::nullopt; //  What we wanted to draw
+    std::optional<bitmap> result = std::nullopt; //  What we actually drew
 
     //  --- Binary serialization (movie component format) ---
+
+    [[nodiscard]] size_t serialized_size() const
+    {
+        return 2 + (audio.empty() ? 2 : 8 + audio.size()) + 2 + video.size();
+    }
 
     //  Serialize this frame's binary representation into out
     void serialize(std::vector<uint8_t> &out) const
@@ -70,7 +67,7 @@ struct frame
             write1(o, v);
     }
 
-    //  Deserialize a frame from raw bytes (ticks, audio, video only — no framebuffers)
+    //  Deserialize a frame from raw bytes (ticks, audio, video)
     static frame deserialize(const uint8_t *data, size_t size)
     {
         frame f;
@@ -104,10 +101,6 @@ struct frame
 
         return f;
     }
-
-  private:
-    //  Private default constructor for deserialize()
-    frame() = default;
 };
 
 } // namespace macflim

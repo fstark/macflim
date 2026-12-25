@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace macflim
@@ -31,6 +32,7 @@ struct encoding_settings
     dithering_parameters dithering;          //  How images become targets
     std::vector<subtitle> subtitles;         //  Burned into the targets
     const std::vector<sound_frame_t> *sound; //  The flim's sound, one entry per tick (may be shorter than the video)
+    bool keep_screens = false;               //  Keep the target and the result of each frame (diagnostics, tests)
 
     static encoding_settings from_profile(const encoding_profile &profile, const std::string &watermark, double fps,
                                           const std::vector<subtitle> &subtitles,
@@ -72,6 +74,18 @@ class pass_encoder
     [[nodiscard]] const std::vector<frame> &frames() const
     {
         return frames_;
+    }
+
+    /// Gives the frames away, once the pass is done
+    [[nodiscard]] std::vector<frame> take_frames()
+    {
+        return std::move(frames_);
+    }
+
+    /// What the Mac shows after the last frame
+    [[nodiscard]] const bitmap &screen() const
+    {
+        return screen_;
     }
 
     /// Where the pass ended: another pass can continue from here

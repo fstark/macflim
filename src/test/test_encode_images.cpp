@@ -46,7 +46,9 @@ encoding_settings settings_for(const char *profile_name, const std::vector<sound
 {
     encoding_profile prof;
     encoding_profile::profile_named(profile_name, prof);
-    return encoding_settings::from_profile(prof, watermark, fps, subtitles, sound);
+    auto settings = encoding_settings::from_profile(prof, watermark, fps, subtitles, sound);
+    settings.keep_screens = true;
+    return settings;
 }
 
 } // namespace

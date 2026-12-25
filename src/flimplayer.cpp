@@ -8,7 +8,7 @@
 #include "decoder.hpp"
 #include "file_handle.hpp"
 #include "flim.hpp"
-#include "frame.hpp"
+#include "flim_reader.hpp"
 #include "sdl_display.hpp"
 #include "streaming/protocol.hpp"
 #include "streaming/udp_client.hpp"
@@ -34,49 +34,6 @@ namespace macflim
 namespace
 {
 
-/// Extract the initial screen bitmap from a flim, or return a blank screen.
-bitmap extract_initial_screen(const flim &fl, const flim_info &info)
-{
-    auto *data = fl.find_component_data(component_type::initial);
-    if (data && data->size() > 6)
-    {
-        const uint8_t *p = data->data();
-        /*uint16_t type =*/read2(p);
-        uint16_t width = read2(p);
-        uint16_t height = read2(p);
-        std::vector<uint8_t> bitmap_bytes(p, p + (data->size() - 6));
-        return bitmap(bitmap_bytes, width, height, false);
-    }
-
-    bitmap blank(info.width, info.height);
-    blank.fill(0xFF);
-    return blank;
-}
-
-/// Parse the TOC component into a vector of {offset, size} pairs for each frame.
-struct frame_loc
-{
-    size_t offset;
-    size_t size;
-};
-
-std::vector<frame_loc> parse_toc(const std::vector<uint8_t> &toc_data)
-{
-    std::vector<frame_loc> locs;
-    const uint8_t *p = toc_data.data();
-    size_t offset = 0;
-    size_t frame_count = toc_data.size() / 2;
-    locs.reserve(frame_count);
-
-    for (size_t i = 0; i < frame_count; ++i)
-    {
-        uint16_t frame_size = read2(p);
-        locs.push_back({offset, frame_size});
-        offset += frame_size;
-    }
-    return locs;
-}
-
 int play_flim(std::string_view path, bool no_sync = false)
 {
     std::clog << std::format("Opening {}\n", path);
@@ -85,27 +42,15 @@ int play_flim(std::string_view path, bool no_sync = false)
     flim fl;
     fl.read(fh);
 
-    //  Get info
-    auto *info_data = fl.find_component_data(component_type::info);
-    if (!info_data)
-        throw std::runtime_error("Flim file has no info component");
-
-    flim_info info;
-    info.deserialize(info_data->data(), info_data->size());
+    auto info = read_info(fl);
     std::clog << std::format("{}x{}, {} frames, {} ticks, byterate {}\n", info.width, info.height, info.frame_count,
                              info.total_ticks, info.byterate);
 
-    //  Get TOC and movie data
-    auto *toc_data = fl.find_component_data(component_type::toc);
-    auto *movie_data = fl.find_component_data(component_type::movie);
-    if (!toc_data || !movie_data)
-        throw std::runtime_error("Flim file missing TOC or movie component");
-
-    auto frame_locs = parse_toc(*toc_data);
-    std::clog << std::format("{} frames in TOC\n", frame_locs.size());
+    auto frames = index_movie(fl);
+    std::clog << std::format("{} frames in TOC\n", frames.size());
 
     //  Set up display
-    bitmap screen = extract_initial_screen(fl, info);
+    bitmap screen = start_screen(fl);
     sdl_display display(info.width, info.height, 2, std::format("flimplayer — {}", path), !no_sync);
     display.update_screen(screen);
 
@@ -113,20 +58,12 @@ int play_flim(std::string_view path, bool no_sync = false)
     constexpr auto tick_duration = std::chrono::microseconds(1000000 / 60);
     auto next_tick = std::chrono::steady_clock::now();
 
-    for (size_t i = 0; i < frame_locs.size(); ++i)
+    for (auto &f : frames)
     {
         if (display.should_quit())
             break;
 
-        //  Deserialize frame from movie blob
-        auto &loc = frame_locs[i];
-        frame f = frame::deserialize(movie_data->data() + loc.offset, loc.size);
-
-        //  Apply video delta
-        if (!f.video.empty())
-            apply_delta(screen, f.video);
-
-        //  Display
+        draw_frame(screen, fl, f);
         display.update_screen(screen);
 
         //  Wait for the right number of ticks
@@ -339,11 +276,7 @@ int stream_flim(std::string_view url, bool no_sync)
             }
 
             //  Apply video delta to screen
-            if (fv->video_len > 0)
-            {
-                std::vector<uint8_t> video(fv->video_data, fv->video_data + fv->video_len);
-                apply_delta(screen, video);
-            }
+            apply_delta(screen, fv->video_data, fv->video_len);
 
             history.record(fv->header.seq);
             ++frames_displayed;

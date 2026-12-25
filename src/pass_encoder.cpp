@@ -27,7 +27,8 @@ encoding_settings encoding_settings::from_profile(const encoding_profile &profil
             fps,
             dithering_parameters::from_profile(profile, watermark),
             subtitles,
-            &sound};
+            &sound,
+            false};
 }
 
 pass_encoder::pass_encoder(const encoding_settings &settings, const encoder_state &start)
@@ -81,10 +82,18 @@ double pass_encoder::add_tick(const bitmap &target)
 
 void pass_encoder::add_frame(const bitmap &target, size_t ticks)
 {
-    auto sound = next_sound(ticks);
     size_t budget = std::min(settings_.byterate * ticks, frame::max_video_size(ticks));
     auto step = encode_frame(screen_, target, settings_.codecs, budget);
-    frames_.push_back(frame{target, ticks, step.get_video_encoded_data(), sound, step.image()});
+    frame f;
+    f.ticks = ticks;
+    f.video = step.get_video_encoded_data();
+    f.audio = next_sound(ticks);
+    if (settings_.keep_screens)
+    {
+        f.target = target;
+        f.result = screen_;
+    }
+    frames_.push_back(std::move(f));
     tick_ += ticks;
 }
 
@@ -92,6 +101,7 @@ void pass_encoder::add_frame(const bitmap &target, size_t ticks)
 std::vector<uint8_t> pass_encoder::next_sound(size_t ticks)
 {
     std::vector<uint8_t> sound;
+    sound.reserve(ticks * sound_frame_t::size);
     for (size_t i = 0; i != ticks; i++)
     {
         sound_frame_t tick_sound; //  Silence

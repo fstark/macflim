@@ -417,16 +417,10 @@ TEST_CASE("flim - add frames")
     {
         flim f("Frame test");
 
-        std::vector<frame> frames;
-        bitmap src(8, 8);
-        bitmap result(8, 8);
-        src.fill(true);
-        result.fill(true);
-
-        std::vector<uint8_t> video_data = {0xFF, 0xFF};
-        std::vector<uint8_t> audio_data = {0x00, 0x01};
-
-        frames.emplace_back(src, 60, video_data, audio_data, result);
+        std::vector<frame> frames(1);
+        frames[0].ticks = 60;
+        frames[0].video = {0xFF, 0xFF};
+        frames[0].audio = {0x00, 0x01};
 
         f.add(frames);
 
@@ -445,11 +439,11 @@ TEST_CASE("flim - add frames")
     {
         flim f("Multi-frame test");
 
-        std::vector<frame> frames;
+        std::vector<frame> frames(5);
         for (int i = 0; i < 5; i++)
         {
-            bitmap bm(4, 4);
-            frames.emplace_back(bm, 30 + i, std::vector<uint8_t>{uint8_t(i)}, std::vector<uint8_t>{}, bm);
+            frames[i].ticks = 30 + i;
+            frames[i].video = {uint8_t(i)};
         }
 
         f.add(frames);
@@ -624,14 +618,12 @@ TEST_CASE("flimutil - --set-loop marks the file in place")
 
 TEST_CASE("flim: refuses a frame too large for MacFlim")
 {
-    macflim::bitmap screen(512, 342);
     std::vector<uint8_t> sound(370);
     macflim::flim f{"FLIM\n"};
-    CHECK_NOTHROW(f.add(std::vector<macflim::frame>{
-        {screen, 1, std::vector<uint8_t>(macflim::frame::max_video_size(1)), sound, screen}}));
-    CHECK_THROWS_AS(
-        f.add(std::vector<macflim::frame>{{screen, 1, std::vector<uint8_t>(macflim::frame::max_size), sound, screen}}),
-        macflim::flim_error);
+    CHECK_NOTHROW(
+        f.add(std::vector<macflim::frame>{{1, std::vector<uint8_t>(macflim::frame::max_video_size(1)), sound}}));
+    CHECK_THROWS_AS(f.add(std::vector<macflim::frame>{{1, std::vector<uint8_t>(macflim::frame::max_size), sound}}),
+                    macflim::flim_error);
 }
 
 TEST_CASE("flim: write reports an error")

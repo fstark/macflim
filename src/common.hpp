@@ -70,9 +70,4 @@ void delete_files_of_pattern(const std::string &pattern);
 /// Supports %d, %Nd (where N is width), %0Nd (zero-padded)
 std::string simplesprintf(const std::string &format, int v);
 
-void test_simplesprintf();
-
-/// Test seconds_from_string function
-void test_seconds_from_string();
-
 } // namespace macflim

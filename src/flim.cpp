@@ -174,10 +174,10 @@ void flim::write(const file_handle &fh) const
 
 //  --- Building helpers ---
 
-void flim::add_component(component_type type, const std::vector<uint8_t> &data)
+void flim::add_component(component_type type, std::vector<uint8_t> data)
 {
     components_.push_back({static_cast<uint16_t>(type), 0, static_cast<uint32_t>(data.size())});
-    blobs_.push_back(data);
+    blobs_.push_back(std::move(data));
 }
 
 void flim::set_component(component_type type, const std::vector<uint8_t> &data)
@@ -210,6 +210,11 @@ void flim::add(const std::vector<frame> &frames)
     std::vector<uint8_t> movie_data;
     std::vector<uint8_t> toc_data;
 
+    size_t movie_size = 0;
+    for (auto &f : frames)
+        movie_size += f.serialized_size();
+    movie_data.reserve(movie_size);
+
     auto ot = std::back_inserter(toc_data);
 
     for (auto &f : frames)
@@ -223,8 +228,8 @@ void flim::add(const std::vector<frame> &frames)
         write2(ot, size);
     }
 
-    add_component(component_type::movie, movie_data);
-    add_component(component_type::toc, toc_data);
+    add_component(component_type::movie, std::move(movie_data));
+    add_component(component_type::toc, std::move(toc_data));
 }
 
 void flim::add_framebuffer(component_type type, const bitmap &fb, uint16_t type_field)

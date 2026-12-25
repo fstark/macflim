@@ -38,10 +38,6 @@ class gray_video final : public input_reader
         fill(*image, static_cast<float>(next_++) / count_);
         return image;
     }
-    std::unique_ptr<sound_frame_t> next_sound() override
-    {
-        return nullptr;
-    }
 };
 
 //  Makes a 9-image flim with the poster at poster_ts, and returns its poster

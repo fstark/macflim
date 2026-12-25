@@ -65,6 +65,14 @@ static constexpr codec_entry codec_table[] = {
     {"null", 0x00, 1.00, make_null_codec},
 };
 
+[[nodiscard]] inline const char *codec_name(uint8_t signature)
+{
+    for (const auto &entry : codec_table)
+        if (entry.signature == signature)
+            return entry.name;
+    return "unknown";
+}
+
 [[nodiscard]] inline codec_spec make_codec(std::string_view spec_string, size_t W, size_t H)
 {
     auto spec_array = split(spec_string, ":");

@@ -17,15 +17,6 @@
 namespace macflim
 {
 
-int packbits(uint8_t *out, const uint8_t *buffer, int length);
-
-//  #### Note: Using uint8_t (standard C++) instead of uint8_t (BSD)
-
-//  ------------------------------------------------------------------
-//  Pack the data by 32 bits blocks, compressing consecutive zeroes
-//  ------------------------------------------------------------------
-int packz32(uint32_t *out, const uint32_t *const buffer, int length);
-
 template <typename T> void write1(T &out, uint32_t v)
 {
     *out++ = v;
@@ -198,81 +189,8 @@ pack(typename std::vector<T>::const_iterator data,
             break;
     }
 
-    //  Count the number of unpacked items (quality of the packmap)
-
-#if 0
-    size_t err_count = 0;
-    while (pack_begin!=pack_end)
-        err_count += *pack_begin++;
-
-    std::clog << std::format("UNPACKED = {}\n", err_count);
-#endif
-
     return output_buffer;
 }
-
-#if 0
-//  ------------------------------------------------------------------
-//  Conditionally pack data
-//  ------------------------------------------------------------------
-//  Packs the buffer where pack is true, returns the packed data
-// std::vector<uint32_t> packz32opt( const std::vector<uint32_t> buffer, const std::vector<bool> pack );
-//data: iterator to start of data
-//pack_begin: iterator begin of pack instruction (boolean array => true means keep, false means skip)
-//pack_end: iterator end of pack instruction.
-inline std::vector<uint32_t> packz32opt( std::vector<uint32_t>::const_iterator data, std::vector<bool>::const_iterator pack_begin, std::vector<bool>::const_iterator pack_end, size_t max_pack )
-{
-    std::vector<uint32_t> output_buffer;
-    auto out = std::back_inserter(output_buffer);
-
-    offset_t offset;
-    uint32_t linear_offset;
-
-    while (pack_begin<pack_end)
-    {
-        //  We look for the next non-zero
-        while (pack_begin<pack_end && !*pack_begin)
-        {
-            data++;
-            ++pack_begin;
-            offset.increment();
-        }
-        linear_offset = offset.linear();
-
-        //  We look for the next zero
-        size_t non_zero_count = 0;
-        while (pack_begin<pack_end && *pack_begin)
-        {
-            non_zero_count++;
-            ++pack_begin;
-
-            if (offset.increment())
-                break;
-
-            if (1+non_zero_count+output_buffer.size()>=max_pack)
-                break;
-        }
-
-        if (non_zero_count==0)      //  Don't skip at the end if nothing needs to be copied
-            break;
-
-        *out++ = ((non_zero_count-1)<<16)+(linear_offset+4);
-
-        while (non_zero_count--)
-            *out++ = *data++;
-
-            //  Abort if more than max_pack bytes
-        if (output_buffer.size()>=max_pack)
-            break;
-    }
-
-    *out++ = 0;
-
-    return output_buffer;
-}
-#endif
-
-#include <array>
 
 //  Computing the size
 //  Each run have a fixed overhead of 4 bytes
@@ -421,8 +339,5 @@ class packzmap
         return false;
     }
 };
-
-// inline std::vector<uint32_t> packz32opt( const std::vector<uint32_t> &data, const std::vector<bool> &pack, size_t
-// max_pack = 21888 ) { return packz32opt( std::begin(data), std::begin(pack), std::end(pack), max_pack ); }
 
 } // namespace macflim

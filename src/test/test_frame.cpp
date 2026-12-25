@@ -4,9 +4,6 @@
 
 using namespace macflim;
 
-static constexpr size_t W = 512;
-static constexpr size_t H = 342;
-
 // Helper: serialize a frame then deserialize it
 static frame round_trip(const frame &f)
 {
@@ -21,10 +18,8 @@ TEST_CASE("frame round-trip: with audio")
 {
     std::vector<uint8_t> video = {0x00, 0x00, 0x00, 0x02, 0xAA, 0xBB};
     std::vector<uint8_t> audio(370, 0x80); // 1 tick worth of audio
-    bitmap src(W, H);
-    bitmap res(W, H);
 
-    frame f(src, 1, video, audio, res);
+    frame f{1, video, audio};
     auto f2 = round_trip(f);
 
     CHECK(f2.ticks == 1);
@@ -38,10 +33,8 @@ TEST_CASE("frame round-trip: silent")
 {
     std::vector<uint8_t> video = {0x00, 0x00, 0x00, 0x02};
     std::vector<uint8_t> audio; // empty
-    bitmap src(W, H);
-    bitmap res(W, H);
 
-    frame f(src, 1, video, audio, res);
+    frame f{1, video, audio};
     auto f2 = round_trip(f);
 
     CHECK(f2.ticks == 1);
@@ -55,10 +48,8 @@ TEST_CASE("frame round-trip: empty video")
 {
     std::vector<uint8_t> video; // empty
     std::vector<uint8_t> audio(370, 0x42);
-    bitmap src(W, H);
-    bitmap res(W, H);
 
-    frame f(src, 1, video, audio, res);
+    frame f{1, video, audio};
     auto f2 = round_trip(f);
 
     CHECK(f2.ticks == 1);
@@ -70,16 +61,13 @@ TEST_CASE("frame round-trip: empty video")
 
 TEST_CASE("frame round-trip: various tick counts")
 {
-    bitmap src(W, H);
-    bitmap res(W, H);
-
     for (size_t ticks : {1, 4, 60})
     {
         CAPTURE(ticks);
         std::vector<uint8_t> video = {0x00, 0x01};
         std::vector<uint8_t> audio(ticks * 370, 0x55);
 
-        frame f(src, ticks, video, audio, res);
+        frame f{ticks, video, audio};
         auto f2 = round_trip(f);
 
         CHECK(f2.ticks == ticks);
@@ -115,16 +103,14 @@ TEST_CASE("frame deserialize: just enough for header")
 
 TEST_CASE("frame serialize: produces non-empty output")
 {
-    bitmap src(W, H);
-    bitmap res(W, H);
     std::vector<uint8_t> video = {0xAA};
     std::vector<uint8_t> audio(370, 0x80);
 
-    frame f(src, 1, video, audio, res);
+    frame f{1, video, audio};
     std::vector<uint8_t> buf;
     f.serialize(buf);
 
-    CHECK(buf.size() > 0);
+    CHECK(buf.size() == f.serialized_size());
     // First two bytes are ticks
     CHECK(buf[0] == 0x00);
     CHECK(buf[1] == 0x01);

@@ -29,8 +29,7 @@ int close_loop(pass_encoder &pass, const bitmap &loop_point)
 {
     constexpr int max_ticks = 600;
     int ticks = 0;
-    auto closed = [&]()
-    { return !pass.frames().empty() && pass.frames().back().result->count_differences(loop_point) == 0; };
+    auto closed = [&]() { return !pass.frames().empty() && pass.screen() == loop_point; };
     while (!closed() && ticks < max_ticks)
     {
         pass.add_tick(loop_point);
@@ -77,7 +76,7 @@ encoded_images encode_loop(const encoding_settings &settings, const std::functio
     }
 
     close_loop(pass, loop_point.screen);
-    result.frames = pass.frames();
+    result.frames = pass.take_frames();
     return result;
 }
 
@@ -128,12 +127,13 @@ encoded_images encode_images(const encoding_settings &settings, const std::funct
     //  A loop is encoded a second time, starting from where this pass ended
     if (loop)
     {
+        (void)pass.take_frames(); //  Not used: give the memory back
         auto looped = encode_loop(settings, open_images, pass.end_state());
         looped.image_count = result.image_count;
         return looped;
     }
 
-    result.frames = pass.frames();
+    result.frames = pass.take_frames();
     return result;
 }
 

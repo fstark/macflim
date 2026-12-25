@@ -50,9 +50,10 @@ class flimencoder
     void write_diagnostic_pgms(const std::vector<frame> &frames);
     void write_flim_file(const std::string &pathname, const std::vector<frame> &frames, const grayscale &poster_bw,
                          const std::optional<bitmap> &starting_image);
-    void write_output_frames(const std::vector<frame> &frames, const std::vector<sound_frame_t> &audio_samples,
+    void write_output_frames(const std::vector<frame> &frames, const bitmap &start,
+                             const std::vector<sound_frame_t> &audio_samples,
                              const std::vector<std::unique_ptr<output_writer>> &writers);
-    void write_covers(const std::vector<frame> &frames);
+    void write_covers(const std::vector<frame> &frames, const bitmap &start);
 
   public:
     flimencoder(const encoding_profile &profile) : profile_{profile} {}

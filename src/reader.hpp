@@ -46,34 +46,6 @@ class sound_frame_t
     }
 };
 
-/// Bundles together an grayscale and all the sound frames that are played during the display of the image
-/// A frame has an audio timestamp (the ts at which the audio starts)
-//  and a video timestamp (the ts at which the grayscale is displayed)
-//  (hopefully the video timestamp occurs within the audio timestamp)
-struct frame_t
-{
-    timestamp_t audio_ts = 0;
-    timestamp_t video_ts = 0;
-    std::vector<sound_frame_t> sounds; //  A vector of 1/60th of a second sound frames
-    std::unique_ptr<grayscale> img;
-
-    timestamp_t audio_end() const
-    {
-        return audio_ts + sounds.size() / 60.0;
-    }
-
-    //  Makes one frame from two consecutive frames
-    //  First frame is deleted
-    void append(frame_t &other)
-    {
-        assert(equals(audio_end(), other.audio_ts));
-        sounds.insert(sounds.end(), other.sounds.begin(), other.sounds.end());
-        img = std::move(other.img);
-        // audio_ts does not move
-        video_ts = other.video_ts;
-    }
-};
-
 //  Abstract class to read data from a source
 //  Sources can be list of still images in the filesystem or a movie file
 class input_reader
@@ -86,9 +58,6 @@ class input_reader
 
     //  Return next grayscale until no more images are available
     [[nodiscard]] virtual std::unique_ptr<grayscale> next() = 0;
-
-    //  Get the next sound sample, mac format
-    [[nodiscard]] virtual std::unique_ptr<sound_frame_t> next_sound() = 0;
 };
 
 } // namespace macflim

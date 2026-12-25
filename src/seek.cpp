@@ -1,5 +1,6 @@
 #include "seek.hpp"
 
+#include "decoder.hpp"
 #include "errors.hpp"
 
 #include <algorithm>
@@ -9,183 +10,21 @@
 namespace macflim
 {
 
-std::pair<size_t, size_t> flim_size(const flim &fl)
+//  A range of bytes of the screen (row by row, W/8 bytes per row)
+struct byte_range
 {
-    auto *data = fl.find_component_data(component_type::info);
-    if (!data)
-        throw flim_error("flim has no info component");
-    flim_info fi;
-    fi.deserialize(data->data(), data->size());
-    if (fi.width == 0 || fi.height == 0 || fi.width % 32)
-        throw flim_error(std::format("Unsupported flim size {}x{}", fi.width, fi.height));
-    return {fi.width, fi.height};
-}
+    size_t offset;
+    size_t size;
+};
 
-std::vector<movie_frame> index_movie(const flim &fl)
+//  The bytes of the screen a frame's video data writes
+static std::vector<byte_range> video_writes(const uint8_t *video, size_t size, size_t W, size_t H)
 {
-    auto *toc = fl.find_component_data(component_type::toc);
-    auto *movie = fl.find_component_data(component_type::movie);
-    if (!toc || !movie)
-        throw flim_error("flim has no toc or no movie component");
-
-    std::vector<movie_frame> frames;
-    frames.reserve(toc->size() / 2);
-
-    const uint8_t *tp = toc->data();
-    size_t offset = 0;
-    size_t tick = 0;
-    for (size_t i = 0; i < toc->size() / 2; i++)
-    {
-        movie_frame f;
-        f.offset = offset;
-        f.size = read2(tp);
-        if (f.offset + f.size > movie->size() || f.size < 6)
-            throw flim_error(std::format("Frame {} is outside the movie", i));
-
-        const uint8_t *p = movie->data() + f.offset;
-        f.ticks = read2(p);
-        size_t sound_size = read2(p);
-        p += sound_size - 2;
-        size_t video_field = read2(p);
-        f.video_offset = p - movie->data();
-        f.video_size = video_field >= 2 ? video_field - 2 : 0;
-        if (f.video_offset + f.video_size > f.offset + f.size)
-            throw flim_error(std::format("Video of frame {} is outside the frame", i));
-        f.tick = tick;
-
-        tick += f.ticks;
-        offset += f.size;
-        frames.push_back(f);
-    }
-    return frames;
-}
-
-//  Calls write(byte_offset, value_pointer, size) for each value the video data writes, and
-//  returns false if it doesn't write values (null or invert). Values are big-endian in the data,
-//  as on screen
-template <typename F> static void for_each_write(const uint8_t *video, size_t size, size_t W, size_t H, F write)
-{
-    if (size < 4)
-        return;
-
-    const size_t rowbytes = W / 8;
-    const size_t screen_size = rowbytes * H;
-    const uint8_t *p = video + 4;
-    const uint8_t *end = video + size;
-
-    switch (video[3])
-    {
-    case 0x00: //  null
-    case 0x03: //  invert
-        return;
-
-    case 0x01: //  z16: skip << 8 | count, written downward from a horizontal index
-    {
-        size_t current_pos = 0;
-        while (p + 2 <= end)
-        {
-            uint16_t header = read2(p);
-            if (header == 0)
-                break;
-            current_pos += header >> 8;
-            size_t count = header & 0xff;
-            size_t byte_offset = current_pos * 2;
-            for (size_t i = 0; i < count && p + 2 <= end; i++, p += 2)
-            {
-                size_t at = byte_offset + i * rowbytes;
-                if (at + 2 > screen_size)
-                    throw flim_error("z16 run outside the screen");
-                write(at, p, 2);
-            }
-        }
-        return;
-    }
-
-    case 0x02: //  z32: (count-1) << 16 | encoded T-offset, written downward
-    {
-        while (p + 4 <= end)
-        {
-            uint32_t header = read4(p);
-            if (header == 0)
-                break;
-            size_t count = (header >> 16) + 1;
-            uint16_t stored = header & 0xffff;
-            size_t t_offset = ((stored & 0x3) << 14) | (stored >> 2);
-            size_t byte_offset = (t_offset - 1) * 4;
-            //  The Mac goes straight down the column: a run can't go past the bottom
-            if (byte_offset / rowbytes + count > H)
-                throw flim_error("z32 run goes past the bottom of the screen");
-            for (size_t i = 0; i < count && p + 4 <= end; i++, p += 4)
-                write(byte_offset + i * rowbytes, p, 4);
-        }
-        return;
-    }
-
-    case 0x04: //  lines: a copy of bytes, row by row
-    {
-        if (size < 8)
-            return;
-        size_t byte_count = read2(p);
-        size_t byte_offset = read2(p);
-        if (byte_offset + byte_count > screen_size || p + byte_count > end)
-            throw flim_error("lines outside the screen");
-        if (byte_count)
-            write(byte_offset, p, byte_count);
-        return;
-    }
-
-    default:
-        throw flim_error(std::format("Unknown codec 0x{:02x}", video[3]));
-    }
-}
-
-void video_writes(const uint8_t *video, size_t size, size_t W, size_t H, std::vector<byte_range> &out)
-{
-    out.clear();
-    for_each_write(video, size, W, H,
-                   [&out](size_t at, const uint8_t *, size_t n)
-                   {
-                       //  Runs of z32 go down: merge only what is contiguous in memory (lines)
-                       out.push_back({at, n});
-                   });
-}
-
-replay_screen::replay_screen(const bitmap &image) : W_{image.W()}, H_{image.H()}, bytes_{image.raw_data()} {}
-
-void replay_screen::apply(const uint8_t *video, size_t size)
-{
-    if (size >= 4 && video[3] == 0x03)
-    {
-        for (auto &b : bytes_)
-            b ^= 0xff;
-        return;
-    }
-    for_each_write(video, size, W_, H_,
-                   [this](size_t at, const uint8_t *v, size_t n) { std::copy(v, v + n, bytes_.begin() + at); });
-}
-
-bitmap replay_screen::as_bitmap() const
-{
-    return bitmap{bytes_, W_, H_, false};
-}
-
-replay_screen start_screen(const flim &fl)
-{
-    auto [W, H] = flim_size(fl);
-    replay_screen screen{W, H};
-
-    auto *data = fl.find_component_data(component_type::initial);
-    if (!data || data->size() < 6)
-        return screen;
-    const uint8_t *p = data->data();
-    uint16_t type = read2(p);
-    size_t w = read2(p);
-    size_t h = read2(p);
-    //  Same rules as the player: anything it can't draw is a black screen
-    if ((type & initial_format_mask) != initial_format_raw || w != W || h != H || data->size() < 6 + W * H / 8)
-        return screen;
-    std::copy(p, p + W * H / 8, screen.bytes().begin());
-    return screen;
+    std::vector<byte_range> writes;
+    if (size >= 4)
+        for_each_write(video[3], video + 4, size - 4, W, H,
+                       [&writes](size_t at, const uint8_t *, size_t n) { writes.push_back({at, n}); });
+    return writes;
 }
 
 //  --- Placement ---
@@ -260,13 +99,11 @@ static std::vector<size_t> smallest_seek_frames(const flim &fl, const std::vecto
 
     std::vector<uint32_t> next_write(rowbytes * H, static_cast<uint32_t>(n));
     std::vector<uint32_t> histogram(window + 2);
-    std::vector<byte_range> writes;
     size_t i = N;
     for (size_t f = n; f-- > 0;)
     {
         auto &fr = frames[f];
-        video_writes(movie + fr.video_offset, fr.video_size, W, H, writes);
-        for (auto &r : writes)
+        for (auto &r : video_writes(movie + fr.video_offset, fr.video_size, W, H))
             std::fill(next_write.begin() + r.offset, next_write.begin() + r.offset + r.size, static_cast<uint32_t>(f));
 
         if (cand[i - 1] != f)
@@ -330,7 +167,7 @@ std::vector<size_t> choose_seek_frames(const flim &fl, const std::vector<movie_f
 
 //  --- Seek points ---
 
-std::vector<uint8_t> encode_longs(const replay_screen &screen, const std::vector<bool> &needed)
+std::vector<uint8_t> encode_longs(const bitmap &screen, const std::vector<bool> &needed)
 {
     const size_t W = screen.W();
     const size_t H = screen.H();
@@ -383,8 +220,8 @@ std::vector<seek_point> make_seek_points(const flim &fl, const std::vector<movie
             throw flim_error("Seek points must be sorted, after frame 0 and before the end");
 
     std::vector<seek_point> points;
-    replay_screen screen = start_screen(fl);
-    replay_screen snapshot{W, H};
+    bitmap screen = start_screen(fl);
+    bitmap snapshot = screen;
     std::vector<uint8_t> written(rowbytes * H, 0);
     std::vector<bool> needed(W * H / 32);
     bool open = false;
@@ -413,11 +250,10 @@ std::vector<seek_point> make_seek_points(const flim &fl, const std::vector<movie
             next++;
         }
 
-        const uint8_t *video = movie + frames[f].video_offset;
         if (open)
-            for_each_write(video, frames[f].video_size, W, H, [&written](size_t at, const uint8_t *, size_t n)
-                           { std::fill(written.begin() + at, written.begin() + at + n, 1); });
-        screen.apply(video, frames[f].video_size);
+            for (auto &r : video_writes(movie + frames[f].video_offset, frames[f].video_size, W, H))
+                std::fill(written.begin() + r.offset, written.begin() + r.offset + r.size, 1);
+        draw_frame(screen, fl, frames[f]);
     }
     if (open)
         close();
@@ -551,10 +387,8 @@ int seek_point_for(const std::vector<seek_point> &points, size_t n)
 }
 
 void seek_to(const flim &fl, const std::vector<movie_frame> &frames, const std::vector<seek_point> &points, size_t n,
-             replay_screen &screen, size_t *replayed)
+             bitmap &screen, size_t *replayed)
 {
-    const uint8_t *movie = fl.find_component_data(component_type::movie)->data();
-
     int j = seek_point_for(points, n);
     size_t from = 0;
     if (j < 0)
@@ -562,11 +396,11 @@ void seek_to(const flim &fl, const std::vector<movie_frame> &frames, const std::
     else
     {
         from = points[j].frame;
-        screen.apply(points[j].video.data(), points[j].video.size());
+        apply_delta(screen, points[j].video);
     }
 
     for (size_t f = from; f < n; f++)
-        screen.apply(movie + frames[f].video_offset, frames[f].video_size);
+        draw_frame(screen, fl, frames[f]);
     if (replayed)
         *replayed = n - from;
 }

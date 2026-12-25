@@ -70,18 +70,9 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 - **Budget [run]:** a frame can exceed its byte budget, by at most 8 bytes (0.5%) in 25 frames of 600 with `plus`. `pack()` counts 2 bytes for a z32 header that takes 4. Harmless today, and fixing it changes every flim slightly: do it with E5.
 - **Subtitles [read]:** `reverse` (text between square brackets) is read and unused. Only ASCII is drawn: accented letters give wrong characters.
 
-## Simplifications
-
-- **One decoder.** `decoder.cpp` (`apply_delta`: converts the whole bitmap for each frame, asserts on bad data) and `seek.cpp` (`replay_screen`: in place, checks sizes, throws) do the same thing. Keep the second one for tests, streaming and seeking.
-- **One flim reader.** The TOC and the starting image are parsed in `flimplayer.cpp`, `streaming/flim_source.cpp`, `flimutil.cpp` and `seek.cpp`. A small `flim_reader` (info, starting screen, frame N) would replace all four.
-- **One PackBits.** `imgcompress` has one that only the tests use, `seek.cpp` has another.
-- **Dead code:** `qhistogram.hpp` is never included. `frame_t` in `reader.hpp`, `packz32`, and the declarations of `test_*` in `common.hpp` are never used. `input_reader::next_sound` is only called by tests: real sound comes from `decode_audio` (`pass_encoder::next_sound` is another function, and used). `bit_ruler` is used only by its test.
-- **`compressor.hpp`:** the z32 path computes a split, then discards it. Use `if constexpr`, and remove the `#if 0` blocks.
-- Codec names are listed again in `flimutil.cpp`, and the choice of dithering is written twice (`ditherer.hpp` and `process_poster`).
-
 ## Improvements
 
-- **Memory [run].** About 7 MB per second of video with `plus` (143 MB for 10 s, 212 MB for 20 s), so roughly 1.7 GB for 4 minutes by extrapolation. Each `frame` keeps its `target` and `result` bitmaps to the end, and `result.frames = pass.frames()` (`encode_images.cpp:78`, `:134`) copies everything. First step: move instead of copying. Then give frames to the writers as they are made and drop the bitmaps.
+- **Memory [run].** With `--pgm-diff`, `--pgm-change` or `--pgm-target`, every frame still keeps its pictures: about 7 MB per second of video with `plus`, instead of 0.6. Fine for the short extracts they are used on.
 - **Tests.** There are no complete runs with odd videos (variable rate, limited range, very large): only their parts are tested. A comparison of the encoder's screen with a decoded file is missing too. The two x86_64 references in `tests/` are older than 2.1.0 and no longer match: make them again (`make test-reference`). Since `-ffp-contract=off`, one reference may be enough for all platforms (not tested on x86).
 - The macOS and x86 CI workflows only run by hand, so `flimmaker` isn't built on macOS for pull requests, and nobody noticed that the references were out of date.
 

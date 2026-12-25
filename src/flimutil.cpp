@@ -2,9 +2,11 @@
 
 #include "arg_iterator.hpp"
 #include "bitmap.hpp"
+#include "codec_spec.hpp"
 #include "errors.hpp"
 #include "file_handle.hpp"
 #include "flim.hpp"
+#include "flim_reader.hpp"
 #include "seek.hpp"
 
 #include <algorithm>
@@ -110,8 +112,7 @@ static void seek_analysis(const flim &fl, const std::vector<double> &intervals)
             //  Full screens instead, packed: seeking to a seek point then needs no replay
             {
                 std::vector<bool> all(W * H / 32, true);
-                replay_screen screen = start_screen(fl);
-                const uint8_t *movie = fl.find_component_data(component_type::movie)->data();
+                bitmap screen = start_screen(fl);
                 size_t next = 0;
                 for (size_t f = 0; f < frames.size() && next < seek_frames.size(); f++)
                 {
@@ -120,7 +121,7 @@ static void seek_analysis(const flim &fl, const std::vector<double> &intervals)
                         full += 16 + pack_bits(encode_longs(screen, all)).size();
                         next++;
                     }
-                    screen.apply(movie + frames[f].video_offset, frames[f].video_size);
+                    draw_frame(screen, fl, frames[f]);
                 }
             }
 
@@ -162,8 +163,6 @@ static bool check_seek(const flim &fl, size_t random_targets)
     }
     auto points = deserialize_seek_points(*data);
     auto frames = index_movie(fl);
-    auto [W, H] = flim_size(fl);
-    const uint8_t *movie = fl.find_component_data(component_type::movie)->data();
 
     std::mt19937 rng(42);
     std::vector<size_t> targets;
@@ -174,14 +173,14 @@ static bool check_seek(const flim &fl, size_t random_targets)
             targets.push_back(rng() % frames.size());
     std::sort(targets.begin(), targets.end());
 
-    replay_screen playing = start_screen(fl);
+    bitmap playing = start_screen(fl);
     size_t f = 0, failures = 0, replayed_max = 0;
     for (auto n : targets)
     {
         for (; f < n; f++)
-            playing.apply(movie + frames[f].video_offset, frames[f].video_size);
+            draw_frame(playing, fl, frames[f]);
 
-        replay_screen seeking{W, H};
+        bitmap seeking = playing;
         for (auto &b : seeking.bytes())
             b = rng() & 0xff;
         size_t replayed = 0;
@@ -204,11 +203,10 @@ static void write_screen(const flim &fl, size_t n, const std::string &outpath)
     auto frames = index_movie(fl);
     if (n > frames.size())
         throw flim_error(std::format("Frame {} out of range (total frames: {})", n, frames.size()));
-    const uint8_t *movie = fl.find_component_data(component_type::movie)->data();
-    replay_screen screen = start_screen(fl);
+    bitmap screen = start_screen(fl);
     for (size_t f = 0; f < n; f++)
-        screen.apply(movie + frames[f].video_offset, frames[f].video_size);
-    write_grayscale(outpath.c_str(), screen.as_bitmap().as_image());
+        draw_frame(screen, fl, frames[f]);
+    write_grayscale(outpath.c_str(), screen.as_image());
     std::cout << std::format("\nScreen before frame {} (tick {}) written to '{}'\n", n,
                              n < frames.size() ? frames[n].tick : 0, outpath);
 }
@@ -255,24 +253,15 @@ static void print_info(const flim &fl)
 
 static void print_toc(const flim &fl)
 {
-    auto *data = fl.find_component_data(component_type::toc);
-    if (!data)
+    if (!fl.find_component_data(component_type::toc))
         return;
 
-    size_t frame_count = data->size() / 2;
-    const uint8_t *tp = data->data();
-
-    std::cout << std::format("\nTOC ({} frames):\n", frame_count);
+    auto locations = frame_locations(fl);
+    std::cout << std::format("\nTOC ({} frames):\n", locations.size());
     std::cout << std::format("  {:<8}  {:<10}  {:<10}\n", "Frame", "Size", "Offset");
     std::cout << std::format("  {:<8}  {:<10}  {:<10}\n", "--------", "----------", "----------");
-
-    size_t offset = 0;
-    for (size_t frame = 0; frame < frame_count; frame++)
-    {
-        uint16_t frame_size = read2(tp);
-        std::cout << std::format("  {:<8}  {:<10}  {:<10}\n", frame, frame_size, offset);
-        offset += frame_size;
-    }
+    for (size_t i = 0; i < locations.size(); i++)
+        std::cout << std::format("  {:<8}  {:<10}  {:<10}\n", i, locations[i].size, locations[i].offset);
 }
 
 static bool extract_poster(const flim &fl, const std::string &outpath)
@@ -346,26 +335,7 @@ static void dump_video_info(const frame &f)
         return;
 
     uint8_t codec_sig = f.video[3];
-    const char *codec_name = "unknown";
-    switch (codec_sig)
-    {
-    case 0x00:
-        codec_name = "null";
-        break;
-    case 0x01:
-        codec_name = "z16";
-        break;
-    case 0x02:
-        codec_name = "z32";
-        break;
-    case 0x03:
-        codec_name = "invert";
-        break;
-    case 0x04:
-        codec_name = "lines";
-        break;
-    }
-    std::cout << std::format("  Codec: 0x{:02x} ({})\n", codec_sig, codec_name);
+    std::cout << std::format("  Codec: 0x{:02x} ({})\n", codec_sig, codec_name(codec_sig));
 
     size_t ops_size = f.video.size() - 4;
     std::cout << std::format("  Operations: {} bytes\n", ops_size);
@@ -393,30 +363,11 @@ static void dump_frame_data(const std::vector<uint8_t> &frame_data, size_t frame
     dump_video_info(f);
 }
 
-/// Calculate frame offset and size from TOC data.
-/// Returns {offset_in_movie, frame_size} for the requested frame number.
-static std::pair<size_t, uint16_t> calculate_frame_bounds(const uint8_t *toc_data, size_t frame_number)
-{
-    const uint8_t *tp = toc_data;
-    size_t offset = 0;
-    uint16_t frame_size = 0;
-
-    for (size_t i = 0; i <= frame_number; i++)
-    {
-        frame_size = read2(tp);
-        if (i < frame_number)
-            offset += frame_size;
-    }
-
-    return {offset, frame_size};
-}
-
 static bool dump_frame(const flim &fl, size_t frame_number, bool raw)
 {
-    auto *toc_data = fl.find_component_data(component_type::toc);
     auto *movie_data = fl.find_component_data(component_type::movie);
 
-    if (!toc_data)
+    if (!fl.find_component_data(component_type::toc))
     {
         std::cerr << std::format("No TOC component found\n");
         return false;
@@ -428,14 +379,16 @@ static bool dump_frame(const flim &fl, size_t frame_number, bool raw)
         return false;
     }
 
-    size_t frame_count = toc_data->size() / 2;
-    if (frame_number >= frame_count)
+    auto locations = frame_locations(fl);
+    if (frame_number >= locations.size())
     {
-        std::cerr << std::format("Frame {} out of range (total frames: {})\n", frame_number, frame_count);
+        std::cerr << std::format("Frame {} out of range (total frames: {})\n", frame_number, locations.size());
         return false;
     }
 
-    auto [offset, frame_size] = calculate_frame_bounds(toc_data->data(), frame_number);
+    auto [offset, frame_size] = locations[frame_number];
+    if (offset + frame_size > movie_data->size())
+        throw flim_error(std::format("Frame {} is outside the movie", frame_number));
 
     //  Extract frame data from movie blob
     std::vector<uint8_t> frame_data(movie_data->begin() + offset, movie_data->begin() + offset + frame_size);

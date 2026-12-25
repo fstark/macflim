@@ -10,7 +10,7 @@ int main(int argc, char **argv)
     std::streambuf *original_clog = std::clog.rdbuf();
     std::clog.rdbuf(nullptr);
 
-    // Also redirect std::cerr temporarily (qhistogram uses it for table rows)
+    // Also redirect std::cerr temporarily
     std::streambuf *original_cerr = std::cerr.rdbuf();
     std::cerr.rdbuf(nullptr);
 

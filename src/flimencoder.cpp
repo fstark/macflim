@@ -1,7 +1,10 @@
 #include "flimencoder.hpp"
 
 #include "bitmap.hpp"
+#include "decoder.hpp"
+#include "ditherer.hpp"
 #include "encode_images.hpp"
+#include "encoder_state.hpp"
 #include "errors.hpp"
 #include "file_handle.hpp"
 #include "flim.hpp"
@@ -9,6 +12,7 @@
 #include "pass_encoder.hpp"
 #include "seek.hpp"
 
+#include <algorithm>
 #include <format>
 #include <numeric>
 
@@ -94,6 +98,7 @@ void flimencoder::make_flim(const std::string flim_pathname,
     double fps = fps_ / profile_.fps_ratio();
     std::clog << std::format("**** fps: {}/{}={}\n", fps_, profile_.fps_ratio(), fps);
     auto settings = encoding_settings::from_profile(profile_, watermark_, fps, subtitles_, audio_samples);
+    settings.keep_screens = pgm_diff_writer_ || pgm_change_writer_ || pgm_target_writer_;
 
     auto open_images = [&]() -> image_stream
     {
@@ -132,8 +137,11 @@ void flimencoder::make_flim(const std::string flim_pathname,
     auto poster_bw = process_poster(poster_image);
     write_diagnostic_pgms(encoded.frames);
     write_flim_file(flim_pathname, encoded.frames, poster_bw, encoded.starting_image);
-    write_output_frames(encoded.frames, audio_samples, writers);
-    write_covers(encoded.frames);
+
+    //  The previews and covers replay the frames, as the Mac does
+    auto start = encoded.starting_image.value_or(encoder_state::black(profile_.width(), profile_.height()).screen);
+    write_output_frames(encoded.frames, start, audio_samples, writers);
+    write_covers(encoded.frames, start);
 }
 
 grayscale flimencoder::process_poster(const grayscale &poster_image)
@@ -147,16 +155,8 @@ grayscale flimencoder::process_poster(const grayscale &poster_image)
     grayscale previous(poster_small.W(), poster_small.H());
     fill(previous, 0);
 
-    auto poster_small_bw = poster_small;
-
-    if (profile_.dither() == grayscale::dithering::error_diffusion)
-        error_diffusion(poster_small_bw, poster_small, previous, 0,
-                        *get_error_diffusion_by_name(profile_.error_algorithm()), profile_.error_bleed(),
-                        profile_.error_bidi());
-    else if (profile_.dither() == grayscale::dithering::ordered)
-        ordered_dither(poster_small_bw, poster_small, previous);
-    else if (profile_.dither() == grayscale::dithering::blue_noise)
-        blue_noise_dither(poster_small_bw, poster_small, previous);
+    grayscale poster_small_bw(poster_small.W(), poster_small.H());
+    dither_image(poster_small_bw, poster_small, previous, dithering_parameters::from_profile(profile_, ""), 0);
 
     return poster_small_bw;
 }
@@ -224,7 +224,8 @@ void flimencoder::write_flim_file(const std::string &pathname, const std::vector
     ef.write(movie_file);
 }
 
-void flimencoder::write_output_frames(const std::vector<frame> &frames, const std::vector<sound_frame_t> &audio_samples,
+void flimencoder::write_output_frames(const std::vector<frame> &frames, const bitmap &start,
+                                      const std::vector<sound_frame_t> &audio_samples,
                                       const std::vector<std::unique_ptr<output_writer>> &writers)
 {
     size_t total_ticks = 0;
@@ -235,16 +236,19 @@ void flimencoder::write_output_frames(const std::vector<frame> &frames, const st
     {
         auto sound = std::begin(audio_samples);
         size_t tick_count = 0;
+        bitmap screen = start;
 
         for (auto &frame : frames)
         {
+            apply_delta(screen, frame.video);
+            auto image = screen.as_image();
             for (size_t i = 0; i != frame.ticks; i++)
             {
                 sound_frame_t snd;
                 if (!profile_.silent())
                     if (sound < std::end(audio_samples))
                         snd = *sound++;
-                writer->write_frame(frame.result->as_image(), snd);
+                writer->write_frame(image, snd);
                 tick_count++;
                 if (tick_count % 60 == 0 || tick_count == total_ticks)
                 {
@@ -260,16 +264,17 @@ void flimencoder::write_output_frames(const std::vector<frame> &frames, const st
     }
 }
 
-void flimencoder::write_covers(const std::vector<frame> &frames)
+void flimencoder::write_covers(const std::vector<frame> &frames, const bitmap &start)
 {
-    for (size_t i = cover_begin_; i < cover_end_; i++)
+    bitmap screen = start;
+    for (size_t i = 0; i < std::min(cover_end_, frames.size()); i++)
     {
-        if (i >= frames.size())
+        apply_delta(screen, frames[i].video);
+        if (i < cover_begin_)
             continue;
         std::clog << std::format("COVER {}\n", i);
         std::string buffer = std::format("cover-{:06}.pgm", i - cover_begin_ + 1);
-        auto logimg = frames[i].result->as_image();
-        write_grayscale(buffer.c_str(), logimg);
+        write_grayscale(buffer.c_str(), screen.as_image());
     }
 }
 

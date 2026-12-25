@@ -9,7 +9,6 @@
 **Last Updated**: 9 March 2026
 
 **Coverage by File**:
-- imgcompress.cpp: 100%
 - ruler.cpp: 100%
 - watermark.cpp: 100%
 - dithering_parameters.cpp: 100%
@@ -48,8 +47,7 @@ Functions organized from bottom (utility) to top (orchestration) layers.
 | `equals()` (timestamp) | common.hpp | 8 | test_timing | utility |
 | `ticks_from_frame()` | common.hpp | 7 | test_timing | utility |
 | `mypopcount()` | common.cpp | 1 | test_binary_io | utility |
-| `packbits()` | imgcompress.cpp | 6 | test_imgcompress | utility |
-| `pack<T>()` | imgcompress.cpp | 6 | test_imgcompress | utility |
+| `pack<T>()` | imgcompress.hpp | 6 | test_imgcompress | utility |
 | `packzmap` class | imgcompress.hpp | 16 | test_packzmap | utility |
 | `offset_t` class | imgcompress.hpp | 3 | test_binary_io | utility |
 | `read2()` | imgcompress.hpp | 4 | test_binary_io | utility |
@@ -60,7 +58,6 @@ Functions organized from bottom (utility) to top (orchestration) layers.
 | `uint8_ruler` | ruler.cpp | 8 | test_ruler | utility |
 | `uint16_ruler` | ruler.cpp | 4 | test_ruler | utility |
 | `uint32_ruler` | ruler.cpp | 4 | test_ruler | utility |
-| `bit_ruler<T>` | ruler.hpp | 3 | test_ruler | utility |
 | `arg_iterator::next()` | arg_iterator.hpp | 18 | test_arg_iterator | utility |
 | `arg_iterator::peek()` | arg_iterator.hpp | 18 | test_arg_iterator | utility |
 | `arg_iterator::next_value()` | arg_iterator.hpp | 18 | test_arg_iterator | utility |
@@ -250,7 +247,6 @@ Functions organized from bottom (utility) to top (orchestration) layers.
 - `uint8_ruler` - 8-bit value distance (8 tests)
 - `uint16_ruler` - 16-bit value distance (4 tests)
 - `uint32_ruler` - 32-bit value distance (4 tests)
-- `bit_ruler<T>` - Bitwise distance (3 tests)
 
 **Test cases**:
 - Identical values (distance = 0)
@@ -357,7 +353,6 @@ None - all planned Phase 1 & 2 tests are complete!
 - `uint8_ruler` - 8-bit value distance
 - `uint16_ruler` - 16-bit value distance
 - `uint32_ruler` - 32-bit value distance
-- `bit_ruler<T>` - Bitwise distance
 
 **Test cases**:
 - Identical values (distance = 0)
@@ -715,7 +710,7 @@ Successfully completed **Phase 1 (Critical Foundations)** and **Phase 2 (Core Ut
 
 #### New Test Files Created:
 1. ✅ **test_binary_io.cpp** (34 tests) - Binary I/O helpers, endianness conversion, offset tracking
-2. ✅ **test_ruler.cpp** (19 tests) - Distance metrics for all ruler types (uint8/16/32, bit_ruler)
+2. ✅ **test_ruler.cpp** (19 tests) - Distance metrics for all ruler types (uint8/16/32)
 3. ✅ **test_string_utils.cpp** (27 tests) - String parsing, split, bool_from, ends_with
 4. ✅ **test_timing.cpp** (15 tests) - Frame/timestamp calculations, frame rate conversions
 5. ✅ **test_arg_iterator.cpp** (18 tests) - Command-line argument parsing
@@ -744,7 +739,6 @@ Successfully completed **Phase 1 (Critical Foundations)** and **Phase 2 (Core Ut
 
 2. **Distance Metrics Validated**: All ruler types tested
    - uint8_ruler, uint16_ruler, uint32_ruler
-   - bit_ruler template
    - Symmetry, triangle inequality, identity properties verified
 
 3. **Quality Improvements**:
