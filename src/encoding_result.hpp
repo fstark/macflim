@@ -3,6 +3,7 @@
 #include "bitmap.hpp"
 #include "codec_spec.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -29,8 +30,9 @@ class encoding_result
     //  Encoded video with codec signature and trailer (#### why trailer?)
     [[nodiscard]] std::vector<uint8_t> get_video_encoded_data() const
     {
-        std::vector<uint8_t> result = {0x00, 0x00, 0x00, codec_.signature};
-        result.insert(std::end(result), std::begin(data_), std::end(data_));
+        std::vector<uint8_t> result(4 + data_.size());
+        result[3] = codec_.signature;
+        std::copy(std::begin(data_), std::end(data_), std::begin(result) + 4);
         return result;
     }
 
