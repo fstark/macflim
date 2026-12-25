@@ -132,7 +132,6 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 ### Low
 
 - **Budget [run]:** a frame can exceed its byte budget, by at most 8 bytes (0.5%) in 25 frames of 600 with `plus`. `pack()` counts 2 bytes for a z32 header that takes 4. Harmless today.
-- **Output over the input [run]:** `flimmaker video.mp4 --mp4 video.mp4` destroys the video, without a warning. Refuse it.
 - **`--codec z16` [read]** is accepted, but the Mac player ignores z16: wrong pictures. Remove it from the options.
 - **`lines:count=N` [read]** is in every profile and does nothing. Unknown codec parameters are silently accepted.
 - **Filters [read]:** `k` and `w` have a default of 1/16, then divided by 100 (`grayscale.cpp:441`, `:227`). 6.25 was probably intended, so without a number they do almost nothing. `q1` divides by zero.

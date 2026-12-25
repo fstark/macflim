@@ -208,6 +208,7 @@ int run_main(int argc, char **argv)
     try
     {
         auto opts = parse_arguments(argc, argv);
+        check_outputs(opts);
         auto subs = load_subtitles(opts);
         resolve_input_file(opts);
 

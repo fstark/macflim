@@ -606,6 +606,10 @@ int flimutil_main(int argc, char **argv)
 
         auto opts = parse_flimutil_args(argc, argv);
 
+        for (const auto &output : {opts.poster_outpath, opts.initial_outpath, opts.screen_outpath})
+            if (!output.empty() && same_file(path, output))
+                throw std::runtime_error(std::format("The picture would overwrite the flim '{}'", path));
+
         flim fl;
         {
             file_handle f(path, "rb");

@@ -1,6 +1,7 @@
 #include "common.hpp"
 
 #include <cassert>
+#include <filesystem>
 #include <format>
 #include <iomanip>
 #include <iostream>
@@ -24,6 +25,22 @@ static int parse_width_specifier(std::string::const_iterator &it, std::string::c
         return width;
 
     throw std::runtime_error("Invalid format string %: expected 'd'");
+}
+
+bool same_file(const std::string &a, const std::string &b)
+{
+    std::error_code error;
+    if (std::filesystem::equivalent(a, b, error))
+        return true;
+
+    //  At least one doesn't exist (yet): compare the names
+    auto full_name = [](const std::string &path)
+    {
+        std::error_code error;
+        auto res = std::filesystem::weakly_canonical(std::filesystem::absolute(path, error), error);
+        return error ? std::filesystem::path(path) : res;
+    };
+    return full_name(a) == full_name(b);
 }
 
 /** Replaces the format by the value v

@@ -54,4 +54,7 @@ void usage(const std::string name);
 
 program_options parse_arguments(int argc, char **argv);
 
+/// Throws if one of the outputs would replace a file we read
+void check_outputs(const program_options &opts);
+
 } // namespace macflim

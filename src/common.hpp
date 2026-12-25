@@ -60,6 +60,9 @@ timestamp_t seconds_from_string(std::string_view s);
 ///  Delete files matching pattern
 void delete_files_of_pattern(const std::string &pattern);
 
+/// True if both paths lead to the same file, even through links. The files don't have to exist.
+[[nodiscard]] bool same_file(const std::string &a, const std::string &b);
+
 /// Format string with integer (similar to sprintf but simpler)
 /// Supports %d, %Nd (where N is width), %0Nd (zero-padded)
 std::string simplesprintf(const std::string &format, int v);
