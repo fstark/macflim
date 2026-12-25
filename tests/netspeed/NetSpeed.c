@@ -6,6 +6,8 @@
 	quits. Time not spent on the network is counted too ("idle").
 */
 
+#pragma options(!mc68020)			/* to run on a Plus too */
+
 #include "MacUDP.h"
 
 #define kServer 0x0A000202L			/* 10.0.2.2: the host, seen from the emulator */
@@ -13,6 +15,7 @@
 #define kMagic 0x4E53				/* 'NS' */
 #define kPhases 24
 #define kBuffer 65536L
+#define kReads 8					/* reads waiting at the same time */
 #define kEnd 0x7FFF
 #define kBye 0x7FFE
 
@@ -22,7 +25,9 @@ typedef struct { long packets; long bytes; long first; long last; long maxGap; l
 
 static struct { short magic; short phase; long baseIdle; Count counts[kPhases]; } report;
 
-static UDPParam readPB, callPB;
+	/* MacTCP ends some calls only at the next VBL: waiting for each of them
+	   would limit us to a few packets per tick. So several reads wait at once. */
+static UDPParam reads[kReads], returns[kReads], callPB;
 static char quickdraw[206];			/* QuickDraw's globals */
 static Ptr stream;
 static short driver;
@@ -96,16 +101,18 @@ static void SendData( Ptr data, short length )
 	UDPCall( &callPB );
 }
 
-static void StartReading()
+static void StartReading( UDPParam *pb )
 {
-	UDPPrepare( &readPB, kUDPRead );
-	readPB.u.receive.timeOut = 2;
-	UDPCallAsync( &readPB );
+	UDPPrepare( pb, kUDPRead );
+	pb->u.receive.timeOut = 2;
+	UDPCallAsync( pb );
 }
 
 main()
 {
 	long idle = 0, start, now, giveUp;
+	short i, next = 0;				/* reads end in the order they were made */
+	UDPParam *pb;
 	Header hello;
 
 	MaxApplZone();
@@ -138,12 +145,12 @@ main()
 	SendData( (Ptr)&hello, sizeof(hello) );
 
 		/* What the loop counts in a second when nothing arrives */
-	StartReading();
+	for (i = 0; i < kReads; i++) StartReading( &reads[i] );
 	start = TickCount();
 	while (TickCount() == start) ;
 	start = TickCount();
 	while (TickCount() - start < 60)
-		if (readPB.ioResult <= 0) break;
+		if (reads[0].ioResult <= 0 || returns[0].ioResult > 0) break;
 		else idle++;
 	report.baseIdle = idle;
 	idle = 0;
@@ -151,16 +158,17 @@ main()
 	giveUp = TickCount() + 60 * 90L;
 	while (TickCount() < giveUp)
 	{
-		if (readPB.ioResult > 0)
+		pb = &reads[next];
+		if (pb->ioResult > 0 || returns[next].ioResult > 0)
 		{
 			idle++;
 			if (phase < 0 || share) ShareTime();
 			continue;
 		}
 
-		if (readPB.ioResult == 0 && readPB.u.receive.len >= sizeof(Header))
+		if (pb->ioResult == 0 && pb->u.receive.len >= sizeof(Header))
 		{
-			Header *h = (Header *)readPB.u.receive.buff;
+			Header *h = (Header *)pb->u.receive.buff;
 			if (h->magic == kMagic && h->phase >= 0 && h->phase < kPhases)
 			{
 				Count *c = &report.counts[h->phase];
@@ -170,7 +178,7 @@ main()
 				if (!c->packets) c->first = now;
 				else if (now - c->last > c->maxGap) c->maxGap = now - c->last;
 				c->packets++;
-				c->bytes += readPB.u.receive.len;
+				c->bytes += pb->u.receive.len;
 				c->last = now;
 				c->idle = idle;
 				if (h->seq < c->late) report.phase = 0;		/* out of order */
@@ -187,14 +195,16 @@ main()
 		else if (phase < 0)
 			SendData( (Ptr)&hello, sizeof(hello) );		/* nobody answers yet */
 
-		if (readPB.u.receive.len && readPB.ioResult == 0)
+		if (pb->u.receive.len && pb->ioResult == 0)
 		{
-			UDPPrepare( &callPB, kUDPBfrReturn );
-			callPB.u.receive.buff = readPB.u.receive.buff;
-			if (UDPCall( &callPB ) && phase >= 0)
-				report.counts[phase].error = callPB.ioResult;
+			if (returns[next].ioResult && phase >= 0)
+				report.counts[phase].error = returns[next].ioResult;
+			UDPPrepare( &returns[next], kUDPBfrReturn );
+			returns[next].u.receive.buff = pb->u.receive.buff;
+			UDPCallAsync( &returns[next] );
 		}
-		StartReading();
+		StartReading( pb );
+		next = (next + 1) % kReads;
 	}
 
 	UDPPrepare( &callPB, kUDPRelease );
