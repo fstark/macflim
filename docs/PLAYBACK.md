@@ -43,8 +43,8 @@ Offset  Size   Content
 ```
 Offset  Size   Content
 1024    2      Version (must be 1)
-1026    2      Stream count (up to 10)
-1028    N×8    Stream descriptors
+1026    2      Stream count
+1028    N×10   Stream descriptors (type, offset, size)
 ```
 
 ### Stream types

@@ -167,11 +167,12 @@ class flim
         return blobs_[i];
     }
 
-    //  Find first component of a given type, returns nullptr if not found
+    //  Find first component of a given type, returns nullptr if not found or empty: files need
+    //  an entry for every type before the last one they use, so an empty component is absent
     [[nodiscard]] const std::vector<uint8_t> *find_component_data(component_type type) const
     {
         for (size_t i = 0; i < components_.size(); i++)
-            if (components_[i].type == static_cast<uint16_t>(type))
+            if (components_[i].type == static_cast<uint16_t>(type) && !blobs_[i].empty())
                 return &blobs_[i];
         return nullptr;
     }
@@ -186,9 +187,9 @@ class flim
 
     void add_component(component_type type, const std::vector<uint8_t> &data);
 
-    //  Replaces the component of that type, or adds it. The player wants component i to be of
-    //  type i: missing components before it are added empty (an empty initial frame is no
-    //  initial frame). Throws if the components are not in that order
+    //  Replaces the component of that type, or adds it. Players up to 2.1.0 want component i to
+    //  be of type i: missing components before it are added empty, which means absent. Throws if
+    //  the components are not in that order
     void set_component(component_type type, const std::vector<uint8_t> &data);
 
     //  Adds the flim info component

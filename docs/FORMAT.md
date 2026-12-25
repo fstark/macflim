@@ -16,7 +16,12 @@ Each frame stores the new values of the parts of the screen that change, written
         4 bytes: size
     Blob data (concatenated component payloads)
 
-Unknown component types should be ignored.
+### Rules for components
+
+- **Component i is of type i.** Players up to 2.1.0 refuse a flim that breaks this rule, or that has more than 10 components.
+- **An empty component (size 0) is absent.** To use a type without the ones before it, write those empty.
+- **Info, movie and table of contents are required.** The others are optional, but always write a poster: players up to 2.1.0 show garbage without one.
+- **Readers must not rely on the order.** They look for components by type, and ignore the types they don't know.
 
 ## Component types
 
@@ -69,8 +74,6 @@ Lets a player start anywhere in the flim (#80). A seek point at frame K holds th
     The packed data of each seek point, in the same order, each of even size
 
 Unpacked, a seek point is video data as a frame holds it: a z32 codec header (`00 00 00 02`) then z32 runs, none crossing the bottom of a column. PackBits is the Mac toolbox's: a byte n then n+1 bytes (n from 0 to 127), or a byte -n then a byte repeated n+1 times (n from 1 to 127), -128 being a no-op.
-
-Players want component i to be of type i: a flim with seek points but no initial frame has an empty initial frame component (size 0, ignored).
 
 `flimmaker --seek SECONDS` adds seek points at most SECONDS apart when encoding. `flimmaker FILE.flim --add-seek [SECONDS]` adds them to an existing flim (default 2 seconds), `--check-seek` checks that seeking gives the screen of a normal playback, and `--seek-analysis` measures the cost of different intervals.
 

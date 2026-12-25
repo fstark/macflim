@@ -11,6 +11,8 @@ Usage: tests/seek_maxivmac.py [--keep]
     MAXIVMAC_DIR=/path/to/maxivmac (default: ../maxivmac next to this repo)
     PROFILE=se30                   (default: plus; se30 groups frames of several ticks)
     INITIAL_FRAME=false            (default: true; false starts from a black screen)
+    SHUFFLE=1                      (default: 0; puts the components in another order, with unknown
+                                   ones: the player must find them by type)
 
 Needs hfsutils, ffmpeg and a built flimmaker.
 """
@@ -29,6 +31,7 @@ APP = os.path.join(REPO, "release", "build", "MacFlim.bin")
 BOOT = os.path.join(REPO, "release", "MacFlim CICD.dsk")
 PROFILE = os.environ.get("PROFILE", "plus")
 INITIAL_FRAME = os.environ.get("INITIAL_FRAME", "true")
+SHUFFLE = os.environ.get("SHUFFLE", "0") == "1"
 
 SECOND = 2000000000  # Scaled cycles in a second of the build script's waits
 
@@ -52,6 +55,24 @@ STEPS = [
 
 def run(args, **kwargs):
     return subprocess.run(args, check=True, capture_output=True, **kwargs)
+
+
+def shuffle_components(path):
+    """Reverses the components of a flim, removes the empty ones, and adds 8 of unknown types"""
+    data = open(path, "rb").read()
+    count = struct.unpack(">H", data[1026:1028])[0]
+    start = 1028 + 10 * count
+    components = [(1000 + i, b"unknown") for i in range(8)]
+    for i in reversed(range(count)):
+        kind, offset, size = struct.unpack(">HII", data[1028 + 10 * i : 1038 + 10 * i])
+        if size:
+            components.append((kind, data[start + offset : start + offset + size]))
+    table, blobs = b"", b""
+    for kind, blob in components:
+        table += struct.pack(">HII", kind, len(blobs), len(blob))
+        blobs += blob + b"\0" * (len(blob) & 1)
+    # The checksum is left wrong: neither the player nor flimmaker needs it here
+    open(path, "wb").write(data[:1026] + struct.pack(">H", len(components)) + table + blobs)
 
 
 def seek_points(path):
@@ -114,6 +135,8 @@ def main():
         flim = os.path.join(work, "test.flim")
         run([FLIMMAKER, os.path.join(REPO, "tests", "test_01.mp4"), "--profile", PROFILE, "--silent", "true",
              "--initial-frame", INITIAL_FRAME, "--seek", "2", "--flim", flim])
+        if SHUFFLE:
+            shuffle_components(flim)
         points, total_ticks = seek_points(flim)
         print(f"{PROFILE}: {len(points)} seek points, {total_ticks} ticks")
 
