@@ -549,15 +549,17 @@ Boolean FlimReadInitialFrame( FlimPtr flim, short *width, short *height, Ptr *pi
 
 	payloadSize = streamSize - 6;
 
-	if (pixels)
-	{
-		*pixels = NewPtrNoFail( payloadSize );
-		my_memcpy( *pixels, stream + 6, payloadSize );
-	}
 	if (pixelSize)
 		*pixelSize = payloadSize;
 
-	MyDisposPtr( stream );
+	if (pixels)
+	{		//	In place: Mini MacFlim doesn't have the memory for a second copy
+		BlockMove( stream+6, stream, payloadSize );
+		*pixels = (Ptr)stream;
+	}
+	else
+		MyDisposPtr( stream );
+
 	return TRUE;
 }
 

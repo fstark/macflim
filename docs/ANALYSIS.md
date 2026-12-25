@@ -10,7 +10,7 @@ Defects, simplifications and improvements found in the Mac player (`macsrc/`), t
 - **[read]**: found by reading only. Confirm it before fixing.
 - **[check]**: depends on something not verified (a resource, a Mac model, the 68K compiler's behaviour).
 
-No Mac code was run: every `macsrc/` item is [read] or [check].
+No Mac code was run for this analysis: every `macsrc/` item is [read] or [check].
 
 IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
@@ -27,10 +27,8 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 | Order | Item | Why |
 |---|---|---|
-| 1 | M2 Play All stops after one flim | Visible feature broken. |
-| 2 | M3, M4, M5 | Wrong file modified, address 0 accessed, memory reservation wrong. |
-| 3 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
-| 4 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
+| 1 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
+| 2 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
 
 ---
 
@@ -40,17 +38,7 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 ### High
 
-**M2. "Play All" uses the iteration result the wrong way round [read].** `User Interface.c:773`, `UserInterfaceIterateAll`: it returns when the callback's result is non-zero, but `kIterateStop` is 0 and `kIterateNext` is 3 (`:626`). So playback with no selection stops after the first flim, and Escape goes to the next one. `UserInterfaceIterateSelection`, just above, handles the values properly. Fix: merge both into one function with a "selected only" flag.
-
-**M3. Autoplay installs into the wrong file name [read].** `Library.c:1002`, `LibraryAutostartSelectedFlims` passes `lef->name`, the display name (no `.flim`, `_` and `-` replaced by spaces), where the file name `lef->fName` is needed. `SelfInstallPlayer` then creates a new file instead of changing the flim. The result is ignored too.
-
-**M4. NULL test on the wrong thing [read].** `Util.c:426`, `UtilGetFileTypeCreator`: `if (*creator)` should be `if (creator)`. `IsFlimTypeCorrect` passes NULL, so this reads address 0, and may write there.
-
-**M5. Screen size is read before it is known [read].** `GetScreenSaveSize()` (`Util.c:367`) uses `sGrafPtr`, which `InitUtilities()` sets. `MacFlim Player.c:193` and `Mini Player.c:33` call it before `InitUtilities()` (`:205`, `:44`). The memory reserved for saving the screen is then computed from low memory garbage. `XCMD.c:208` has the right order.
-
-**M6. False "corrupted" result for some file sizes [read].** `Checksum.c`, `ChecksumFlimPerformDialog`: when the file size minus 1024 is a multiple of 20000, the last `FSRead` returns 0 bytes with `eofErr`, and `ChecksumFletcher16x` is called with a count of 0, which the assembly takes as 65536 words. Fix: return early when `count == 0`.
-
-**M7. Directory IDs cut to 16 bits [read].** HFS directory IDs are `long`. They are `short` in `struct LibraryEntryFlim` (`Library.c:27`) and `SelfInstallPlayer` (`Self Player.c:107`). Flims in directories with an ID above 32767, common on large or old disks, are not found. The library structure is saved in the 'FLIM' resource: changing it needs a version bump and a migration.
+**M7. Directory IDs cut to 16 bits [read].** HFS directory IDs are `long`. They are `short` in `struct LibraryEntryFlim` (`Library.c:27`). Flims in directories with an ID above 32767, common on large or old disks, are not found. The library structure is saved in the 'FLIM' resource: changing it needs a version bump and a migration.
 
 ### Medium
 
@@ -63,7 +51,7 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 **M10. Failed offset table is ignored [read].** `Screen.c:493` ignores the result of `CreateOffsetTable`. With a NULL table, the "all" codecs (flim narrower than the screen) write to random addresses. It should refuse to play. The table is also filled twice.
 
-**M11. `Self Player.c` leaves things in a bad state [read].** `:158` restores the working directory with the flim's `dirID` instead of `saveDirID`. `:37` doesn't check that the 'COPY' resource exists. On an early return the source resource file stays open.
+**M11. `Self Player.c` can leave the resource file of Mini MacFlim open [read].** On an early return of `SelfGetMiniPlayer`.
 
 **M12. HyperCard XCMD options [read].** `XCMD.c:181` stores the `sound` option in `loop`: it has no effect on sound and changes looping. The option globals (`error`, `loop`, `mouse`, `x`, `y`) are not reset between calls, so an option can leak into the next call. `mouse` is parsed and never used. The preferences handle is never released.
 
@@ -74,8 +62,6 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 **M15. Library window [read].**
 
 - `case inGrow` (`User Interface.c:1232`) has no `break` and falls into `inGoAway`, so releasing a resize calls the close box code. It also resizes `FrontWindow()`, not the clicked window.
-- "Previous" does `i -= 2` (`:752`) without skipping unselected flims. With a selection that has gaps, it goes back to an unselected index, then forward again to the same flim.
-- `NoteAlert(kALRTConfirmAutoplayID)` (`:863`): the result is ignored, so if the alert has a Cancel button, it doesn't cancel [check].
 - `UtilRealloc` (`Library.c:178`) leaks the old block.
 - `LibraryRemoveFlim` unloads an entry with an index that may no longer be valid.
 - A flim whose checksum fails is still added by "find all".
@@ -98,7 +84,6 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 ## Simplifications
 
 - **One `FileOpen` helper.** The same `PBHOpen`/`PBOpen` block is copied about 6 times (`Flim.c`, `Checksum.c` twice, `User Interface.c` twice, `MacFlim Player.c`). The "FLIM\n" check is written 3 times.
-- **One iteration function** instead of `UserInterfaceIterateSelection` and `UserInterfaceIterateAll` (fixes M2, and is the place to fix "previous").
 - **One invert and one lines implementation**, taking the row width, instead of `_same`/`_all` pairs that drift apart. Speed matters less for these than for z32.
 - Unused, according to grep (confirm with a build): `FlimGetMaxBlockSize` (`Flim.h:84`) and `BlockKill` (`Playback.h:86`) are declared but never defined. `FileFilter` (`MacFlim Player.c:108`), `LibraryOffscreenDispos` (`Library.c:167`) and `gOffsets` (`Screen.c:430`) are never used.
 - The dead `if (FALSE)` MFS branches in `Checksum.c`.
@@ -107,7 +92,6 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 ## Improvements
 
-- Replace the byte loop `my_memcpy` used for the starting image with `BlockMove`.
 - Write an assembly version of invert and lines only if measured to be useful.
 - Validate a flim once when opening it (header, component sizes, TOC sum equal to the movie size, frame sizes), so that the interrupt code can trust it.
 - The unit tests compile the C decoders of `Codec.c` on the PC and compare them with `src/decoder.cpp` (`src/test/test_mac_codec.cpp`). The two assembly z32 decoders, the ones Macs use, are still not tested.

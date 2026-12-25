@@ -729,63 +729,52 @@ static eIterateChoice ApplyCheckIntegrity( LibraryPtr lib, int index, Str255 fNa
 
 typedef eIterateChoice (*ApplyFun)( LibraryPtr lib, int index, Str255 fName, short vRefNum, long dirID );
 
-static Boolean UserInterfaceIterateSelection( LibraryPtr lib, ApplyFun f, Boolean loop )
+//	The flim after (step is 1) or before (step is -1) index, or -1 if there is none
+static int UserInterfaceFindNext( LibraryPtr lib, int index, int step, Boolean selectedOnly )
 {
-	int i;
-	Str255 fName;
-	short vRefNum;
-	long dirID;
+	for (index+=step;index>=0 && index<LibraryGetCount(lib);index+=step)
+		if (!selectedOnly || LibraryGetSelection( lib, index ))
+			return index;
 
-	do
-	{
-		for (i=0;i!=LibraryGetCount(lib);i++)
-			if (LibraryGetSelection(lib,i))
-			{
-				eIterateChoice c;
-				LibraryGet( lib, i, fName, &vRefNum, &dirID );
-				c = ((*f)( lib, i, fName, vRefNum, dirID ));
-				switch (c)
-				{
-					case kIterateStop:
-						return FALSE;
-					case kIteratePrev:
-						i -= 2;
-						if (i==-2)
-						{
-							if (!loop)
-								i = -1;	//	No Loop? we repeat first
-							else
-								i = LibraryGetCount(lib)-2;	//	ugly
-						}
-						break;
-					case kIterateAgain:
-						i--;
-						break;
-					case kIterateNext:
-						break;
-				}
-			}
-	} while (loop);
-
-	return TRUE;
+	return -1;
 }
 
-static void UserInterfaceIterateAll( LibraryPtr lib, ApplyFun f, Boolean loop )
+//	Calls f for all the flims, or only the selected ones
+//	Returns FALSE if f stopped the iteration
+static Boolean UserInterfaceIterate( LibraryPtr lib, ApplyFun f, Boolean selectedOnly, Boolean loop )
 {
-	int i;
+	int i = UserInterfaceFindNext( lib, -1, 1, selectedOnly );
+	int next;
 	Str255 fName;
 	short vRefNum;
 	long dirID;
 
-	do
+	while (i!=-1)
 	{
-		for (i=0;i!=LibraryGetCount(lib);i++)
+		LibraryGet( lib, i, fName, &vRefNum, &dirID );
+		switch ((*f)( lib, i, fName, vRefNum, dirID ))
 		{
-			LibraryGet( lib, i, fName, &vRefNum, &dirID );
-			if ((*f)( lib, i, fName, vRefNum, dirID ))
-				return;
+			case kIterateStop:
+				return FALSE;
+			case kIteratePrev:
+				next = UserInterfaceFindNext( lib, i, -1, selectedOnly );
+				if (next==-1)	//	On the first one: we go to the last if we loop, or repeat it
+					next = loop ? UserInterfaceFindNext( lib, LibraryGetCount(lib), -1, selectedOnly ) : i;
+				break;
+			case kIterateAgain:
+				next = i;
+				break;
+			case kIterateNext:
+			default:
+				next = UserInterfaceFindNext( lib, i, 1, selectedOnly );
+				if (next==-1 && loop)
+					next = UserInterfaceFindNext( lib, -1, 1, selectedOnly );
+				break;
 		}
-	} while (loop);
+		i = next;
+	}
+
+	return TRUE;
 }
 
 static void UserInterfacePlaySelected( LibraryPtr lib )
@@ -809,10 +798,7 @@ static void UserInterfacePlaySelected( LibraryPtr lib )
 //	DrawMouse();
 	
 	SaveScreen( &savePtr );
-	if (!LibraryIsSelectionEmpty( lib ))
-		UserInterfaceIterateSelection( lib, ApplyPlay, PreferenceGetLoop() );
-	else
-		UserInterfaceIterateAll( lib, ApplyPlay, PreferenceGetLoop() );
+	UserInterfaceIterate( lib, ApplyPlay, hasSelection, PreferenceGetLoop() );
 
 	sSeamlessLoopEnabled = FALSE;
 	RestoreScreen( &savePtr );
@@ -860,7 +846,8 @@ static void UserInterfaceAutoPlaySelected( LibraryPtr lib )
 	
 	NumToString( LibraryGetSelectionCount( lib ), selectedCount );
 	ParamText( selectedCount, "", "", "" );
-	NoteAlert( kALRTConfirmAutoplayID, NULL );
+	if (NoteAlert( kALRTConfirmAutoplayID, NULL )!=ok)
+		return;
 	if (LibraryAutostartSelectedFlims( lib ))
 		InfoAutoPlaySuccess();
 }
@@ -942,7 +929,7 @@ static void UserInterfaceDoLibraryMenu( short item, Boolean option )
 			UserInterfaceRemoveSelected( sLibrary );
 			break;
 		case kMENUItemCheckIntegrityID:
-			if (UserInterfaceIterateSelection( sLibrary, ApplyCheckIntegrity, FALSE ))
+			if (UserInterfaceIterate( sLibrary, ApplyCheckIntegrity, TRUE, FALSE ))
 				InfoIntegritySuccess();
 			break;
 		case kMENUItemAutostartID:

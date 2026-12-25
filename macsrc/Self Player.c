@@ -35,8 +35,11 @@ Boolean SelfGetMiniPlayer()
 	//	Delete the 'COPY' resource
 	UseResFile( dest );
 	h = Get1Resource( 'COPY', 128 );
-	RmveResource( h );
-	DisposHandle( h );
+	if (h)
+	{
+		RmveResource( h );
+		DisposHandle( h );
+	}
 
 	//	and all the 'SELF' resources
 	while (Count1Resources('SELF')!=0)
@@ -104,7 +107,7 @@ Boolean SelfGetMiniPlayer()
 	return TRUE;
 }
 
-Boolean SelfInstallPlayer( Str255 fName, short vRefNum, short dirID )
+Boolean SelfInstallPlayer( Str255 fName, short vRefNum, long dirID )
 {
 	struct CopyRecord **sCopyHdl;
 	struct ResourceSpec *resSpec;
@@ -114,6 +117,10 @@ Boolean SelfInstallPlayer( Str255 fName, short vRefNum, short dirID )
 	short saveRefNum;
 	long saveDirID;
 	Boolean result = TRUE;
+
+		//	CreateResFile would create a missing file
+	if (UtilGetFileTypeCreator( fName, vRefNum, dirID, NULL, NULL )!=noErr)
+		return FALSE;
 
 	HGetVol( NULL, &saveRefNum, &saveDirID );
 	HSetVol( NULL, vRefNum, dirID );
@@ -142,20 +149,26 @@ Boolean SelfInstallPlayer( Str255 fName, short vRefNum, short dirID )
 	for (i=0;i!=(*sCopyHdl)->count;i++)
 	{
 		Handle h = GetResource( 'SELF', i );
+		if (!h)
+		{
+			result = FALSE;
+			break;
+		}
 		DetachResource( h );
 		AddResource( h, resSpec->type, resSpec->id, "\p" );
 		resSpec++;
 	}
 
 	HUnlock( sCopyHdl );
-	
-	UtilSetFileTypeCreator( fName, vRefNum, dirID, 'APPL', 'MMFL' );
+
+	if (result)
+		UtilSetFileTypeCreator( fName, vRefNum, dirID, 'APPL', 'MMFL' );
 
 done1:
 	CloseResFile( dest );
 
 done:
-	HSetVol( NULL, saveRefNum, dirID );
+	HSetVol( NULL, saveRefNum, saveDirID );
 
 	return result;
 }
