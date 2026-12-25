@@ -109,7 +109,7 @@ TEST_OBJS = $(addprefix $(OBJDIR)/, test/test_main.o test/test_common.o test/tes
             test/test_packzmap.o test/test_flim_file.o test/test_flim_errors.o test/test_grayscale_conversions.o test/test_grayscale_filters.o \
             test/test_dithering_parameters.o test/test_watermark.o test/test_subtitles.o test/test_grayscale_io.o \
             test/test_cmdline.o test/test_pass_encoder.o test/test_encode_images.o test/test_flimencoder.o \
-            test/test_filesystem_reader.o test/test_audio_sample.o test/test_encode_frame.o test/test_decoder.o test/test_client_state_tracker.o test/test_streaming_loop.o test/test_adaptive_rate_controller.o test/test_protocol.o test/test_streaming_session.o test/test_udp_transport.o test/test_stubs.o test/test_seek.o)
+            test/test_filesystem_reader.o test/test_audio_sample.o test/test_encode_frame.o test/test_decoder.o test/test_client_state_tracker.o test/test_streaming_loop.o test/test_adaptive_rate_controller.o test/test_protocol.o test/test_streaming_session.o test/test_udp_transport.o test/test_stubs.o test/test_seek.o test/test_mac_codec.o mac/Codec.o)
 TEST_SHARED_OBJS = $(addprefix $(OBJDIR)/, common.o imgcompress.o ruler.o profile.o grayscale.o \
                    dithering_parameters.o watermark.o flim.o subtitles.o \
                    cmdline.o pass_encoder.o encode_images.o encode_frame.o decoder.o streaming/client_state_tracker.o streaming/adaptive_rate_controller.o streaming/protocol.o streaming/streaming_session.o streaming/flim_source.o streaming/udp_transport.o flimutil.o \
@@ -119,6 +119,22 @@ TEST_SHARED_OBJS = $(addprefix $(OBJDIR)/, common.o imgcompress.o ruler.o profil
 
 $(OBJDIR)/unit_tests$(EXE): $(TEST_OBJS) $(TEST_SHARED_OBJS)
 	${CPP} ${CXXFLAGS} $(LDLIBS) $(TEST_OBJS) $(TEST_SHARED_OBJS) -lavformat -lavcodec -lavutil $(SOCKET_LIBS) -o $@
+
+# The decoders of the Mac player, to test them here. THINK C has 16 bits int and 32 bits long:
+# int becomes short, then long becomes int. The assembly is removed.
+MAC_TYPES = sed -E -e '/^[[:space:]]*asm$$/,/^[[:space:]]}$$/d' \
+            -e 's/(^|[^A-Za-z0-9_])int([^A-Za-z0-9_]|$$)/\1short\2/g' \
+            -e 's/(^|[^A-Za-z0-9_])long([^A-Za-z0-9_]|$$)/\1int\2/g'
+
+$(OBJDIR)/mac/%: ../macsrc/%
+	@mkdir -p $(@D)
+	$(MAC_TYPES) $< > $@
+
+$(OBJDIR)/mac/Codec.o: $(OBJDIR)/mac/Codec.c $(OBJDIR)/mac/Codec.h test/mac/Util.h
+	${CPP} -x c -std=gnu89 -w -fno-strict-aliasing $(FLAGS_$(BUILD)) -Itest/mac -include Util.h -c $< -o $@
+
+$(OBJDIR)/test/test_mac_codec.o: CXXFLAGS += -Itest/mac -I$(OBJDIR)/mac
+$(OBJDIR)/test/test_mac_codec.o: $(OBJDIR)/mac/Codec.h
 
 # --- flimplayer (SDL2-based .flim player and streaming client) ---
 
