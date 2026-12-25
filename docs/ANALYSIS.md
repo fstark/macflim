@@ -18,7 +18,7 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 - [ENCODER.md](ENCODER.md), [PLAYBACK.md](PLAYBACK.md), [FORMAT.md](FORMAT.md) and [GLOSSARY.md](GLOSSARY.md) are good and mostly current. [STREAMING.md](STREAMING.md) is an early design and disagrees with the code (S14).
 - **Video data is absolute values, not xor**, except for the invert codec. A lost frame leaves old pixels; it does not scramble the ones written later.
-- **The encoder simulates the Mac's screen.** Any difference between what it believes and what the player draws stays on screen until those pixels next change. This is why small decoder bugs matter (M1).
+- **The encoder simulates the Mac's screen.** Any difference between what it believes and what the player draws stays on screen until those pixels next change. This is why small decoder bugs matter.
 - On the Mac, black is 1. A flim without a starting image starts from an all-black screen (0xFF).
 - THINK C: `int` is 16 bits, `long` and `Size` are 32. Many Mac defects below come from this.
 - Mac code that runs at interrupt time (VBL tasks, sound callbacks) can't allocate memory, show a dialog or quit.
@@ -27,11 +27,10 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 | Order | Item | Why |
 |---|---|---|
-| 1 | M1 invert misses the last line | Wrong pixels on every full-width Mac. One-line fix. |
-| 2 | M2 Play All stops after one flim | Visible feature broken. |
-| 3 | M3, M4, M5 | Wrong file modified, address 0 accessed, memory reservation wrong. |
-| 4 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
-| 5 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
+| 1 | M2 Play All stops after one flim | Visible feature broken. |
+| 2 | M3, M4, M5 | Wrong file modified, address 0 accessed, memory reservation wrong. |
+| 3 | E3, E4, E5 | Crashes and corrupt files on valid or slightly unusual input. |
+| 4 | S1 to S5 | Needed before the streaming protocol is implemented on a Mac: they change what the client must do. |
 
 ---
 
@@ -40,8 +39,6 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 ## Defects
 
 ### High
-
-**M1. The invert codec misses the last line on full-width screens [read].** `Codec.c:267`, `Invert_same_ref`: `y = source_height; while (--y)` runs `source_height - 1` times. `Invert_all_ref` (`Codec.c:283`) correctly starts from `source_height + 1`. The `_same` version is the one used when the flim is as wide as the screen, so on every compact Mac. The encoder believes the last line was inverted, so it stays wrong until rewritten. Fix: start from `source_height + 1`. Invert is rare (never chosen in 10 s of `samples/Sweet_Dreams.mp4` with `se30`, `se` or `plus`), so test with a flim made with `--codec invert --codec z32` from a flashing video.
 
 **M2. "Play All" uses the iteration result the wrong way round [read].** `User Interface.c:773`, `UserInterfaceIterateAll`: it returns when the callback's result is non-zero, but `kIterateStop` is 0 and `kIterateNext` is 3 (`:626`). So playback with no selection stops after the first flim, and Escape goes to the next one. `UserInterfaceIterateSelection`, just above, handles the values properly. Fix: merge both into one function with a "selected only" flag.
 
@@ -59,7 +56,6 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 **M8. 16-bit overflows on large or long flims [read].**
 
-- `Codec.c:309`, `CopyLines_same_ref`: `len` and `offset` are signed. From byte 32768 of the screen (640x480 is 38400 bytes), it writes before the screen. `CopyLines_all_ref` uses unsigned.
 - `Flim.c:136` and `:251`: the TOC is read as signed `short`. A frame over 32767 bytes gets a negative size. It needs a large screen and long grouped frames. See also E4: the encoder has its own limit at 65535.
 - `Flim.c:256` and `:83`: in network mode, `int l = frameCount` and `short blockCount` overflow after 32767 frames, about 9 minutes at 60 frames per second.
 
@@ -103,7 +99,7 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 
 - **One `FileOpen` helper.** The same `PBHOpen`/`PBOpen` block is copied about 6 times (`Flim.c`, `Checksum.c` twice, `User Interface.c` twice, `MacFlim Player.c`). The "FLIM\n" check is written 3 times.
 - **One iteration function** instead of `UserInterfaceIterateSelection` and `UserInterfaceIterateAll` (fixes M2, and is the place to fix "previous").
-- **One invert and one lines implementation**, taking the row width, instead of `_same`/`_all` pairs that drift apart (M1, M8). Speed matters less for these than for z32.
+- **One invert and one lines implementation**, taking the row width, instead of `_same`/`_all` pairs that drift apart. Speed matters less for these than for z32.
 - Unused, according to grep (confirm with a build): `FlimGetMaxBlockSize` (`Flim.h:84`) and `BlockKill` (`Playback.h:86`) are declared but never defined. `FileFilter` (`MacFlim Player.c:108`), `LibraryOffscreenDispos` (`Library.c:167`) and `gOffsets` (`Screen.c:430`) are never used.
 - The dead `if (FALSE)` MFS branches in `Checksum.c`.
 - Two copies of `TestKey`, two nearly identical VBL paths.
@@ -114,7 +110,7 @@ IDs (`M1`, `E3`, `S1`...) are only for reference in this file.
 - Replace the byte loop `my_memcpy` used for the starting image with `BlockMove`.
 - Write an assembly version of invert and lines only if measured to be useful.
 - Validate a flim once when opening it (header, component sizes, TOC sum equal to the movie size, frame sizes), so that the interrupt code can trust it.
-- The decoders have no automatic test. `Codec.c`'s `_ref` functions are plain C: compiling them on the PC with 16-bit types and comparing them with `src/decoder.cpp` on random frames would have caught M1 and M8.
+- The unit tests compile the C decoders of `Codec.c` on the PC and compare them with `src/decoder.cpp` (`src/test/test_mac_codec.cpp`). The two assembly z32 decoders, the ones Macs use, are still not tested.
 
 ---
 

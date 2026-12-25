@@ -269,7 +269,8 @@ static void Invert_same_ref( char *source, struct CodecControlBlock *ccb )
 	register unsigned long *p = (unsigned long *)ccb->baseAddr;
 	register int input_width_long = (ccb->source_width32)+1;
 
-	register int y = ccb->source_height;
+	register int y = ccb->source_height+1;
+
 	while (--y)
 	{
 		register int x = input_width_long;
@@ -310,8 +311,9 @@ static void CopyLines_same_ref( char *source, struct CodecControlBlock *ccb )
 {
 	register unsigned char *dest = (unsigned char *)ccb->baseAddr;
 
-	short len = ((short*)source)[0];
-	short offset = ((short*)source)[1];
+		//	Unsigned on disk: both can be over 32767 on large screens
+	long len = ((unsigned short*)source)[0];
+	long offset = ((unsigned short*)source)[1];
 
 	BlockMove( source+4, dest+offset, len );
 }
