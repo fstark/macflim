@@ -11,6 +11,8 @@ Usage: tests/seek_maxivmac.py [--keep]
     MAXIVMAC_DIR=/path/to/maxivmac (default: ../maxivmac next to this repo)
     PROFILE=se30                   (default: plus; se30 groups frames of several ticks)
     INITIAL_FRAME=false            (default: true; false starts from a black screen)
+    APP=MacFlim.bin                (default: release/build/MacFlim.bin)
+    LAST_FRAME=1                   (default: 0; seeks from the last frame of the flim, #86)
     SHUFFLE=1                      (default: 0; puts the components in another order, with unknown
                                    ones: the player must find them by type)
 
@@ -27,10 +29,11 @@ import tempfile
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAXIVMAC_DIR = os.path.abspath(os.environ.get("MAXIVMAC_DIR", os.path.join(REPO, "..", "maxivmac")))
 FLIMMAKER = os.path.join(REPO, "flimmaker")
-APP = os.path.join(REPO, "release", "build", "MacFlim.bin")
+APP = os.environ.get("APP", os.path.join(REPO, "release", "build", "MacFlim.bin"))
 BOOT = os.path.join(REPO, "release", "MacFlim CICD.dsk")
 PROFILE = os.environ.get("PROFILE", "plus")
 INITIAL_FRAME = os.environ.get("INITIAL_FRAME", "true")
+LAST_FRAME = os.environ.get("LAST_FRAME", "0") == "1"
 SHUFFLE = os.environ.get("SHUFFLE", "0") == "1"
 
 SECOND = 2000000000  # Scaled cycles in a second of the build script's waits
@@ -51,6 +54,15 @@ STEPS = [
     ('guest type "."', ("forward", 600)),
     ('guest type ","', ("back", 600)),
 ]
+
+# Same, once the flim is paused on its last frame
+LAST_FRAME_STEPS = [
+    ("guest key right", ("forward", 600)),  # Already at the end: stays
+    ("guest key left", ("back", 600)),
+    ("guest key right", ("forward", 600)),  # Past the last seek point: stays
+]
+LAST_FRAME_TICKS = 400
+TICK = 270000000  # Scaled cycles in a tick while a flim plays, measured: much slower than SECOND / 60
 
 
 def run(args, **kwargs):
@@ -73,6 +85,27 @@ def shuffle_components(path):
         blobs += blob + b"\0" * (len(blob) & 1)
     # The checksum is left wrong: neither the player nor flimmaker needs it here
     open(path, "wb").write(data[:1026] + struct.pack(">H", len(components)) + table + blobs)
+
+
+def lengthen_last_frame(path):
+    """Makes the last frame last LAST_FRAME_TICKS, so the script has the time to pause on it.
+    Returns the position after it: (frame, tick)"""
+    data = bytearray(open(path, "rb").read())
+    count = struct.unpack(">H", data[1026:1028])[0]
+    start = 1028 + 10 * count
+    entries = {}
+    for i in range(count):
+        kind, offset, size = struct.unpack(">HII", data[1028 + 10 * i : 1038 + 10 * i])
+        entries[kind] = (start + offset, size)
+    info, movie, toc = entries[0], entries[1], entries[2]
+    frames, ticks = struct.unpack(">II", data[info[0] + 6 : info[0] + 14])
+    last_size = struct.unpack(">H", data[toc[0] + toc[1] - 2 : toc[0] + toc[1]])[0]
+    last = movie[0] + movie[1] - last_size
+    last_ticks = struct.unpack(">H", data[last : last + 2])[0]
+    data[last : last + 2] = struct.pack(">H", LAST_FRAME_TICKS)
+    # The info keeps the old length, so the player still takes a plus flim as single-tick
+    open(path, "wb").write(data)
+    return frames, ticks - last_ticks + LAST_FRAME_TICKS
 
 
 def seek_points(path):
@@ -135,6 +168,9 @@ def main():
         flim = os.path.join(work, "test.flim")
         run([FLIMMAKER, os.path.join(REPO, "tests", "test_01.mp4"), "--profile", PROFILE, "--silent", "true",
              "--initial-frame", INITIAL_FRAME, "--seek", "2", "--flim", flim])
+        steps, current = STEPS, (0, 0)
+        if LAST_FRAME:
+            steps, current = LAST_FRAME_STEPS, lengthen_last_frame(flim)
         if SHUFFLE:
             shuffle_components(flim)
         points, total_ticks = seek_points(flim)
@@ -173,10 +209,12 @@ def main():
             "guest key Cmd-O",
             f"wait for {30 * SECOND}",
             "guest mousemove 2 2",
+            # From 90%, about 250 ticks to the last frame: pause in the middle of it, and let it finish
+            *(['guest type "9"', f"wait for {(250 + LAST_FRAME_TICKS // 4) * TICK}"] if LAST_FRAME else []),
             "guest key space",
-            f"wait for {SECOND}",
+            f"wait for {LAST_FRAME_TICKS * TICK if LAST_FRAME else SECOND}",
         ]
-        for i, (key, _) in enumerate(STEPS):
+        for i, (key, _) in enumerate(steps):
             lines += [key, f"wait for {4 * SECOND}", f'guest screenshot "step{i}"']
         lines.append("quit")
         script = os.path.join(work, "test.dbg")
@@ -191,9 +229,8 @@ def main():
 
         # Compare each screenshot with the screen before the frame the player should be at
         failures = 0
-        current = None
-        for i, (key, action) in enumerate(STEPS):
-            current = landing(points, total_ticks, current or (0, 0), action)
+        for i, (key, action) in enumerate(steps):
+            current = landing(points, total_ticks, current, action)
             shot = os.path.join(work, f"step{i}")
             run(["ffmpeg", "-v", "error", "-y", "-i", shot + ".png", "-vf",
                  f"crop={FLIM_W}:{FLIM_H}:{FLIM_X}:{FLIM_Y},format=gray", shot + ".pgm"])
@@ -205,7 +242,7 @@ def main():
             print(f"{'ok  ' if ok else 'FAIL'} {key:<24} frame {current[0]:>5} (tick {current[1]:>5})"
                   + ("" if ok else f": {diff} pixels differ"))
 
-        print("PASSED" if failures == 0 else f"FAILED ({failures} of {len(STEPS)})")
+        print("PASSED" if failures == 0 else f"FAILED ({failures} of {len(steps)})")
         return 0 if failures == 0 else 1
     finally:
         if keep:

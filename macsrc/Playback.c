@@ -223,6 +223,7 @@ static Boolean sReading;		//	PlaybackReadControls() is running
 static long sFrame;
 static long sTick;
 static long sFrameCount;		//	Frames of the flim playing
+static Boolean sLooping;		//	The flim starts again after its last frame
 
 	//	Seeking (only if the flim has seek points)
 static Boolean sSeekable;
@@ -439,7 +440,7 @@ void PlaybackNextFrame( void )
 
 		//	Where we are in the flim, for seeking (a looping flim starts again)
 	sTick += gPlaybackBlock->ticks;
-	if (++sFrame==sFrameCount)
+	if (++sFrame==sFrameCount && sLooping)
 		sFrame = sTick = 0;
 
 	BlockNextFrame( gPlaybackBlock );
@@ -686,6 +687,7 @@ static ePlayResult PlayFlimInternal( FlimPtr flim, short playback_left, short pl
 	sTotalTicks = flimInfo->ticks;
 #endif
 	sFrameCount = flimInfo->frameCount;
+	sLooping = loop;
 
 play_from:
 		//	Block of the first frame
@@ -840,10 +842,11 @@ end:
 				//	With single-tick frames, the screen shows what is before
 				//	sFrame. Otherwise, the Sound Manager may have drawn sFrame
 				//	already (it draws a frame on its first tick and moves to the
-				//	next one after its last): go to the seek point before
+				//	next one after its last): go to the seek point before.
+				//	At the end of the flim, all the frames are drawn: stay there
 			startFrame = sFrame;
 			startTick = sTick;
-			if (!FlimGetIsSingleTick( flim ))
+			if (!FlimGetIsSingleTick( flim ) && sFrame<sFrameCount)
 			{
 				sSeekTick = sTick;
 				sSeekForward = FALSE;

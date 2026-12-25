@@ -209,7 +209,7 @@ A seek is a request, like restart: the interrupt reads the key (`PlaybackReadCon
 
 The main loop then starts the playback again at the frame of the seek point (`play_from`): `FlimSeekFrame()` gives the block holding it, and the frames of that block before it are skipped. A seek keeps the pause.
 
-If there is nowhere to go (forward past the last seek point), the playback starts again at `sFrame`, with no replay: the screen still shows what is before that frame.
+If there is nowhere to go (forward past the last seek point), the playback starts again at `sFrame`, with no replay: the screen still shows what is before that frame. Once the last frame is drawn, the position is the end of the flim, or its start if it is looping.
 
 ---
 
