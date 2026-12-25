@@ -155,7 +155,7 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 ## Improvements
 
 - **Memory [run].** About 7 MB per second of video with `plus` (143 MB for 10 s, 212 MB for 20 s), so roughly 1.7 GB for 4 minutes by extrapolation. Each `frame` keeps its `target` and `result` bitmaps to the end, and `result.frames = pass.frames()` (`encode_images.cpp:78`, `:134`) copies everything. First step: move instead of copying. Then give frames to the writers as they are made and drop the bitmaps.
-- **Speed.** An unoptimised profile is dominated by `grayscale::at` and iterators. Profile a clean `-O3` build before changing anything. Likely candidates: the assert in each `at()` (asserts stay on in release), and filters that go through images by columns.
+- **Speed.** What is left after #84, if it is ever needed: filter several images in parallel (targets must still be dithered in order), and make error diffusion faster: it is now the slowest step with `se30`, about 40% of the main thread.
 - **Tests.** The 521 unit tests pass. What they lack, given the defects above: complete runs with odd videos (120 fps, limited range, variable rate, very large), and a comparison of the encoder's screen with a decoded file. The two x86_64 references in `tests/` are older than 2.1.0 and no longer match: make them again (`make test-reference`). Since `-ffp-contract=off`, one reference may be enough for all platforms (not tested on x86).
 - The macOS and x86 CI workflows only run by hand, so `flimmaker` isn't built on macOS for pull requests, and nobody noticed that the references were out of date.
 
@@ -228,7 +228,7 @@ Fix in the client: **drop any frame whose number isn't greater than the last one
 
 # 4. Performance ideas
 
-Measured on 2026-12-24 on 30 s of `samples/Sweet_Dreams.mp4` (from 55 s). Encoder speedups are in #84.
+Measured on 2026-12-24 on 30 s of `samples/Sweet_Dreams.mp4` (from 55 s).
 
 ## Where a Mac Plus spends a tick
 

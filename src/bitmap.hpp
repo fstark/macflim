@@ -280,7 +280,20 @@ class bitmap
 
     size_t count_differences(const bitmap &other) const
     {
-        return (*this ^ other).pixel_count();
+        return count_differences(other, 0, H_);
+    }
+
+    /// Only in some of the lines
+    size_t count_differences(const bitmap &other, size_t first_line, size_t line_count) const
+    {
+        assert_size(other);
+        assert(first_line + line_count <= H_);
+        const uint8_t *a = data_.data() + first_line * get_rowbytes();
+        const uint8_t *b = other.data_.data() + first_line * get_rowbytes();
+        size_t count = 0;
+        for (size_t i = 0; i != line_count * get_rowbytes(); i++)
+            count += std::popcount(static_cast<uint8_t>(a[i] ^ b[i]));
+        return count;
     }
 
     double proximity(const bitmap &other) const
