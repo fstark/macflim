@@ -2,7 +2,7 @@
 
 Defects, simplifications and improvements found in the Mac player (`macsrc/`), the encoder (`src/`) and the streaming prototype (`src/streaming/`, `flimstreamer`, `flimplayer`).
 
-**Snapshot:** 2026-12-24, branch `seek-prototype`, commit `5d2f0d2` plus the uncommitted seek work (#80). Line numbers drift: search for the function name. Nothing listed here was fixed at that date. When you fix an item, delete it from this file.
+**Snapshot:** 2026-12-24, branch `seek-prototype`, commit `5d2f0d2` plus the uncommitted seek work (#80). Line numbers drift: search for the function name. Nothing listed here was fixed at that date. When you fix an item, delete it from this file. Ideas, including those on performance, are in [IDEAS.md](IDEAS.md).
 
 **Evidence.** Each defect has one of these marks:
 
@@ -132,6 +132,7 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 ### Low
 
 - **Budget [run]:** a frame can exceed its byte budget, by at most 8 bytes (0.5%) in 25 frames of 600 with `plus`. `pack()` counts 2 bytes for a z32 header that takes 4. Harmless today.
+- **Output over the input [run]:** `flimmaker video.mp4 --mp4 video.mp4` destroys the video, without a warning. Refuse it.
 - **`--codec z16` [read]** is accepted, but the Mac player ignores z16: wrong pictures. Remove it from the options.
 - **`lines:count=N` [read]** is in every profile and does nothing. Unknown codec parameters are silently accepted.
 - **Filters [read]:** `k` and `w` have a default of 1/16, then divided by 100 (`grayscale.cpp:441`, `:227`). 6.25 was probably intended, so without a number they do almost nothing. `q1` divides by zero.
@@ -155,7 +156,6 @@ Fix: use `(v - 16) / 219`, clamped to 0..1, unless the video's `color_range` is 
 ## Improvements
 
 - **Memory [run].** About 7 MB per second of video with `plus` (143 MB for 10 s, 212 MB for 20 s), so roughly 1.7 GB for 4 minutes by extrapolation. Each `frame` keeps its `target` and `result` bitmaps to the end, and `result.frames = pass.frames()` (`encode_images.cpp:78`, `:134`) copies everything. First step: move instead of copying. Then give frames to the writers as they are made and drop the bitmaps.
-- **Speed.** What is left after #84, if it is ever needed: filter several images in parallel (targets must still be dithered in order), and make error diffusion faster: it is now the slowest step with `se30`, about 40% of the main thread.
 - **Tests.** The 521 unit tests pass. What they lack, given the defects above: complete runs with odd videos (120 fps, limited range, variable rate, very large), and a comparison of the encoder's screen with a decoded file. The two x86_64 references in `tests/` are older than 2.1.0 and no longer match: make them again (`make test-reference`). Since `-ffp-contract=off`, one reference may be enough for all platforms (not tested on x86).
 - The macOS and x86 CI workflows only run by hand, so `flimmaker` isn't built on macOS for pull requests, and nobody noticed that the references were out of date.
 
@@ -223,55 +223,6 @@ Fix in the client: **drop any frame whose number isn't greater than the last one
 - **Send the original frames when possible.** When the client has everything and the budget allows, the flim's own frame is already right and costs nothing to compute. Encode only to repair a loss or fit a lower rate.
 - **Sound** isn't in the protocol. Decide this before writing a Mac client: sound can't be late or repaired, and it sets the clock. The Mac's tick is 60.15 Hz, not 60, so the client's clock must lead, through feedback, or the two drift apart.
 - **Test the network.** A transport that loses, reorders, duplicates and delays packets, compared with a real client model after each run, would cover S2, S5, S8 and S9 in the unit tests. Move the client's logic out of `flimplayer.cpp`, away from SDL, so it can be tested.
-
----
-
-# 4. Performance ideas
-
-Measured on 2026-12-24 on 30 s of `samples/Sweet_Dreams.mp4` (from 55 s).
-
-## Where a Mac Plus spends a tick
-
-A tick is 130,240 cycles at 7.83 MHz. Cycles are counted from the 68000 tables, on the compiled application (`m68k-elf-objdump`). They ignore the cycles lost to the video hardware, so they are minimums. Nothing was timed on a Mac.
-
-| Work | Cycles per tick | Part of the tick |
-|---|---|---|
-| Copying the sound (`CopyToSoundDMA`) | 24,400, every tick | 19% |
-| Drawing (`UnpackZ32_same`, `plus` profile) | 7,100 on average, 20,500 at most | 5%, 16% at most |
-| Reading the disk, up to about 1,880 bytes | not measured | probably most of the rest |
-
-On a Plus, the CPU moves every byte of a SCSI transfer itself, so the reads compete with the interrupts. In #47, choppy playback on a Plus came from the disk driver.
-
-- **`CopyToSoundDMA` (`Playback VBL Sound.c`), #85,** is a C loop of 66 cycles per sample. The 68000's `movep.l` writes 4 bytes to every other address, which is the layout of the sound buffer: `move.l (a0)+,d0` then `movep.l d0,n(a1)`, unrolled, takes 9 cycles per sample, so about 3,400 per tick. This frees about 16% of the CPU. It is the first thing to do. The 370 samples are 92 longs and one word. Only this playback method uses it (Plus and earlier, one-tick frames).
-- **z32:** a run costs 72 cycles, plus 38 per long. Average part of a 68000 tick, counted on real flims:
-
-| | `plus` | `se` | `se30` flim |
-|---|---|---|---|
-| Today | 5.4% | 4.4% | 28% |
-| Without the two rotations of the header (only needed above 64 KB of screen) | 4.6% | 4.0% | 26% |
-| Same, plus a special case for runs of one long | 4.2% | 4.0% | 26% |
-| Same, plus unrolled loops generated for the row width | 3.9% | 3.2% | 21% |
-
-With `plus`, 82% of the runs are a single long: removing the rotations and adding the special case give most of the gain, without generated code. The `se30` column is in 68000 cycles: an SE/30 is a 68030 with a cache, where these counts don't apply.
-
-## Generated code
-
-- **For today's z32: not worth it**, see the table.
-- **For a z32 with masks (below): yes.** One small routine per mask byte (2 longs, so 256 routines), with the row width written in the instructions: `move.b (a3)+,n(a2)` for each changed byte, then `lea`, then the jump to the next one. Up to 16 KB with fixed slots of 64 bytes. Estimate: about 50 cycles per long, against 38 today, for about half the bytes to read.
-- Generate once, before playback, never in the interrupt. Clear the instruction cache afterwards on a 68020 or later (on a 68040, the data cache must be written back too). Keep the C version, to compare.
-- **Not flims made of 68000 code**, even if `move.l #data,n(a2)` takes 24 cycles and 8 bytes, the size of a z32 run of one long (110 cycles): the row width would be fixed in the file, and a damaged or malicious flim could run anything.
-
-## Budget in time instead of bytes
-
-The encoder limits bytes, but the Mac runs out of time: `bytes x cost of reading a byte + cycles to decode + sound`. The missing number is the cost of reading a byte: 7,833 / (KB/s with the CPU doing nothing else). At 250 KB/s, it would be 31 cycles, and reading a long would cost over 3 times more than drawing it. It depends on the disk and its driver as much as on the Mac: see the calibration flim and the disk speed test in [IDEAS.md](../IDEAS.md). A codec that saves a byte is worth it if decoding that byte's share costs less.
-
-## Smaller flims
-
-These need a new player: older ones can't play them. With a fixed byte rate, they give better pictures instead of smaller files.
-
-- **Video.** 60 to 64% of the bytes written by z32 are already right on the screen, and with `plus` 82% of the runs are a single long, so half header. A 4-bit mask per long, sending only the changed bytes, takes 58 to 67% of today's size. With 2-byte headers (13 bits of offset, 3 of length, enough for 512x342), about 50%. Deflate, for comparison: 43% (`plus`) to 72% (`se30`). These figures re-encode existing z32 data: an encoder that knows the format should do better. On a 68000, keep masks and data in separate streams, to avoid words at odd addresses.
-- **Sound** is 40% of a `plus` flim. 4-bit ADPCM (IMA) halves it, with a signal-to-noise ratio of 23 dB on this clip. Decoding is estimated at 15% of a Plus: about what `movep` frees.
-- **Tried, little gain:** averaging pixels when shrinking the video, instead of taking the nearest one, saves 1 to 2%.
 
 ---
 
