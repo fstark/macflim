@@ -1,6 +1,6 @@
 # Streaming: sound and delay
 
-How streaming works, and the plan for the next steps. The first step is done, and the sound on the Plus: see "Steps".
+How streaming works, and the plan for the next steps. The first two steps are done: see "Steps".
 
 At first, the Mac drew each frame as soon as it arrived. This worked, but it left no room for anything to go wrong: a late packet was a late picture, and a late sound would have been a click.
 
@@ -105,12 +105,16 @@ The `invert` codec isn't used: losing one such packet would leave the whole scre
 
 **On a Plus**, the hardware reads the 370 samples of a tick one by one, from the start of each screen. A network interrupt often delays ours by 1 ms or more, and the start of the sound was then the one of the tick before: 975 ticks of 3600. So the main loop writes the start of the next tick in advance, once the hardware has read that part of the buffer. The interrupt only writes the rest, and can be 4 to 8 ms late.
 
+**On a Mac II**, the sound driver plays the samples in place, from the packet, and calls us when it is done. It always has two ticks: one that plays, and the next one. So we can be late by a whole tick without harm. The driver is the clock there, not the screen. In the emulator, the 3600 ticks of a minute are exact, for about 67% of the processor (73% with an `se30` flim).
+
+This suits Sound Manager 2, as on an SE/30 with System 7.0.1. With Sound Manager 3, the driver clicks at each write (#66). MacFlim uses a double buffer there, and TeleFlim doesn't yet.
+
 It also answers the question of giving time to the system. While playing, nobody needs it: MacTCP works with interrupts too. TeleFlim already plays without giving any.
 
 **When something is missing**
 
 - One packet: play the rest of the tick, with silence if the sound is missing.
-- Nothing left in the reserve, because the network stopped for longer than the delay: pause, wait until the reserve is full again, and go on from there. Nothing is missed, but the flim ends later.
+- Nothing left in the reserve, because the network stopped for longer than the delay: pause, wait until the reserve is full again **and has no holes**, and go on from there. Nothing is missed, but the flim ends later. After a cut, new packets can come before the lost ones are sent again: without the second condition, 11 ticks were skipped. With 5% of losses, it makes the pause after a 2-second cut last 3 seconds instead of 1.7.
 
 **Where the packets wait.** We give MacTCP one block of memory per port. `UDPRead` tells us where it put a packet in that block, and `UDPBfrReturn` gives this memory back. We can't choose where a packet goes. So either the packets wait in MacTCP's block until they play, or we copy them. I tried several ways with modified versions of NetSpeed, in the emulator, on 60 packets of 1472 bytes per second, with 30 of them waiting:
 
@@ -134,7 +138,7 @@ It also answers the question of giving time to the system. While playing, nobody
 | | | What you'd see |
 |---|---|---|
 | 1 | **Done.** New packets, the reserve, drawing at each tick | The same flim, steadier |
-| 2 | Sound. **Done on the Plus**, then the Mac II | A music video |
+| 2 | **Done.** Sound, on the Plus and the Mac II | A music video |
 | 3 | Sending again: works, 3 or 4 times in half a second. Lower the byte rate less: with 5% of losses, all repaired, it fell from 1456 to 280 in a minute | Hold a key to lose packets: nothing happens |
 | 4 | Several packets per tick: works for images that last several ticks. Allow more than one packet per tick on average | Better `se30` flims |
 | 5 | Fewer packets: put the sound of several quiet ticks in one. It would save about 10% of a Plus | Nothing, but real Macs need it more |
@@ -143,6 +147,7 @@ It also answers the question of giving time to the system. While playing, nobody
 ## To check early
 
 - **Interrupts blocked by a real network card.** We need ours at every tick. The floppy driver switches interrupts off while it reads, and the driver of a network card could do the same. The emulator can't tell. On a Plus, the last screen of TeleFlim shows the longest time between two ticks, and how many were more than 8 ms late. If a tick is missed, the hardware plays the sound of the one before again.
+- **Sound Manager 3** (IIsi, LC or Color Classic with a recent System): clicks are likely, see above.
 - **Real Ethernet cards**, above all on a Plus, where they use the SCSI port. They will be slower than in the emulator.
 
 ## Decisions

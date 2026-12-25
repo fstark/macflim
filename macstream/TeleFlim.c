@@ -3,14 +3,14 @@
 
 	It says hello to the server, then keeps half a second of packets in
 	reserve. An interrupt counts the ticks and plays the sound, 60 times per
-	second. The main loop receives, and draws the packets of the tick.
+	second: from the screen on a Plus or a SE, from the sound driver on others. The main loop receives, and draws the packets of the tick.
 	We are the clock: we tell the server which tick we
 	play and which packets we got, and it stays ahead of us.
 
 	See docs/STREAMING-SOUND.md, and src/streaming/client_reserve.cpp for the
 	same thing with its tests.
 
-	Sound: only on the Macs that work like a Plus, for now. Click to stop.
+	Click to stop.
 */
 
 #pragma options(!mc68020)			/* to run on a Plus too */
@@ -29,6 +29,8 @@
 #define kSamples 370				/* of sound per tick */
 #define kSoundHeader 6				/* for the sound driver, before them */
 #define kSlots 64					/* packets that we can keep. A power of 2 */
+#define kKept 8						/* of them, for the packets whose sound may still be playing */
+#define kRoom (kSlots - kKept)
 #define kDelay 30					/* ticks in reserve before we start */
 #define kBuffer 65536L				/* for the packets MacTCP received */
 #define kReads 8					/* reads waiting at the same time */
@@ -504,7 +506,31 @@ static void PrepareSound()
 	      dc.w 0x46C0 }				/* move d0,sr */
 }
 
-	/* The interrupt: 60 times per second */
+	/* After a cut, new packets may come before the lost ones are sent again */
+static Boolean HasHoles()
+{
+	unsigned long s;
+	for (s = nextSeq; s <= lastSeq; s++)
+		if (!slots[(short)s & kSlots-1].full) return TRUE;
+	return FALSE;
+}
+
+	/* At each tick: can the one after this one play? If not, it is a pause */
+static Boolean MayAdvance( unsigned long from )
+{
+	quiet++;
+	if (lastTick <= from)			/* nothing left */
+	{
+		if (playing && !endKnown) pauses++;
+		playing = FALSE;			/* until the reserve is full again */
+	}
+	else if (!playing)
+		playing = quiet > kQuiet
+			|| ((lastTick >= from + delay || lastSeq + 1 - nextSeq >= kRoom || endKnown) && !HasHoles());
+	return playing;
+}
+
+	/* The interrupt of the screen: 60 times per second */
 static void PlayTick()
 {
 	Ptr sound;
@@ -517,19 +543,7 @@ static void PlayTick()
 		VIA( kVIATimerLow ) = 0xFF;
 		VIA( kVIATimerHigh ) = 0xFF;	/* starts it */
 	}
-	quiet++;
-	if (lastTick <= tick)			/* nothing left */
-	{
-		Silence();
-		if (playing && !endKnown) pauses++;
-		playing = FALSE;			/* until the reserve is full again */
-		return;
-	}
-	if (!playing)
-	{
-		if (lastTick < tick + delay && lastSeq + 1 - nextSeq < kSlots && !endKnown && quiet <= kQuiet) return;
-		playing = TRUE;
-	}
+	if (!MayAdvance( tick )) { Silence(); return; }
 	tick++;
 	if (!directSound) return;
 	if (sound = FindSound( tick ))
@@ -538,6 +552,79 @@ static void PlayTick()
 		silent = FALSE;
 	}
 	else Silence();					/* none, or its packet is lost */
+}
+
+	/*
+		On the other Macs, the sound driver plays the samples, straight from the
+		packet, and calls us when it is done. It always has two ticks: one that
+		plays, and the next one. So we can be late by a tick. It is the clock.
+	*/
+
+#define kSoundDriver (-4)
+
+typedef struct { long myA5; ParamBlockRec pb; unsigned long plays; } Write;	/* plays: a tick, or 0 for a pause */
+static Write writes[2];
+static struct { short mode; long rate; short samples[kSamples/2]; } driverSilence;
+static unsigned long queued;		/* the last tick we gave to the driver */
+static volatile Boolean stopping, driverFailed;
+static Boolean driverSound;
+
+static pascal void SoundDone();
+
+static void QueueSound( Write *w )
+{
+	ParamBlockRec *pb = &w->pb;
+	Ptr sound = 0L;
+	w->plays = 0;
+	if (MayAdvance( queued ))
+	{
+		w->plays = ++queued;
+		sound = FindSound( queued );
+	}
+	pb->ioParam.ioRefNum = kSoundDriver;
+	pb->ioParam.ioBuffer = sound ? sound - kSoundHeader : (Ptr)&driverSilence;
+	pb->ioParam.ioReqCount = kSamples;
+	pb->ioParam.ioCompletion = (ProcPtr)SoundDone;
+	asm { movea.l pb, a0
+	      dc.w 0xA403 }				/* Write, without waiting */
+}
+
+	/* The interrupt of the sound driver. The other write starts now */
+static pascal void SoundDone()
+{
+	Write *w;
+	asm { move.l a5, -(a7)
+	      move.l -4(a0), a5
+	      subq.l #4, a0
+	      move.l a0, w }
+	if (w->pb.ioParam.ioResult < 0) driverFailed = TRUE;
+	else if (!stopping)
+	{
+		Write *other = w == &writes[0] ? &writes[1] : &writes[0];
+		if (other->plays) tick = other->plays;
+		QueueSound( w );
+	}
+	asm { move.l (a7)+, a5 }
+}
+
+static void StartDriver()
+{
+	short i;
+	driverSilence.rate = 0x10000;
+	for (i = 0; i < kSamples/2; i++) driverSilence.samples[i] = 0x8080;
+	queued = tick;
+	for (i = 0; i < 2; i++)
+	{
+		writes[i].myA5 = *(long *)0x904;
+		QueueSound( &writes[i] );
+	}
+}
+
+static void StopDriver()
+{
+	long start = TickCount();
+	stopping = TRUE;
+	while ((writes[0].pb.ioParam.ioResult > 0 || writes[1].pb.ioParam.ioResult > 0) && TickCount() - start < 60) ;
 }
 
 	/* From the main loop: draws one packet of this tick. FALSE if there is none left */
@@ -567,7 +654,7 @@ static pascal void DoVBL()
 	asm { move.l (a7)+, a5 }
 }
 
-static short StartPlaying()
+static short StartScreen()
 {
 	task.myA5 = *(long *)0x904;
 	task.vbl.qType = vType;
@@ -575,6 +662,22 @@ static short StartPlaying()
 	task.vbl.vblCount = 1;
 	task.vbl.vblPhase = 0;
 	return VInstall( (QElemPtr)&task.vbl );
+}
+
+static short StartPlaying()
+{
+	StartSound();
+	driverSound = !directSound;
+	if (!driverSound) return StartScreen();
+	StartDriver();
+	return 0;
+}
+
+static void StopPlaying()
+{
+	if (driverSound) StopDriver();
+	else VRemove( (QElemPtr)&task.vbl );
+	StopSound();
 }
 
 	/* Keeps a copy of the packet until its tick */
@@ -590,7 +693,7 @@ static void Keep( Packet *p, short size )
 	if (got[(short)p->seq & 255] == p->seq) return;		/* we have it already */
 		/* Too late: the server thinks we never got it. Drawing it would damage the picture */
 	if (p->tick <= tick || p->seq < nextSeq) { late++; return; }
-	if (p->seq - nextSeq >= kSlots) { refused++; return; }
+	if (p->seq - nextSeq >= kRoom) { refused++; return; }
 
 	slot = &slots[(short)p->seq & kSlots-1];
 	BlockMove( (Ptr)p, (Ptr)slot->p, (long)size );
@@ -625,7 +728,7 @@ static void SendFeedback()
 	feedback.magic = kMagicFeedback;
 	feedback.session = session;
 	feedback.tick = tick;			/* first: what we get from now on is for later ticks */
-	feedback.room = kSlots - (short)(lastSeq + 1 - nextSeq);
+	feedback.room = kRoom - (short)(lastSeq + 1 - nextSeq);
 	feedback.last = lastSeq;
 	for (i = 0; i < kHistory/8; i++) h[i] = 0;
 	for (i = 0, seq = lastSeq; i < kHistory && seq; i++, seq--)
@@ -683,6 +786,11 @@ static void Play()
 
 		if (playing && !startTicks) { startTicks = now; idle = 0; }
 
+		if (driverFailed && driverSound)	/* go on without sound */
+		{
+			driverSound = FALSE;
+			if (StartScreen()) return;
+		}
 		PrepareSound();
 		if (DrawNext()) continue;
 
@@ -712,7 +820,6 @@ static void Play()
 				next = 0;			/* tell the server how much room we have */
 				HideCursor();
 				PaintRect( &window->portRect );
-				StartSound();
 				if (StartPlaying()) { StopSound(); return; }
 			}
 
@@ -725,8 +832,7 @@ static void Play()
 	}
 
 	stopTicks = TickCount();
-	VRemove( (QElemPtr)&task.vbl );
-	StopSound();
+	StopPlaying();
 		/* So that the server knows we are done */
 	for (i = 0; i < 3; i++) SendFeedback();
 	while (ended && TickCount() - stopTicks < kLastImage && !Button()) ;

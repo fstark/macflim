@@ -259,6 +259,42 @@ TEST_CASE("streaming loop: when the network stops, the flim pauses, then goes on
     }
 }
 
+TEST_CASE("client_reserve: after a pause, waits for the packets that are missing")
+{
+    client_reserve client(5, 3, 64);
+    bitmap screen(W, H);
+    const std::vector<uint8_t> samples(370, 128);
+    auto receive = [&](uint32_t n)
+    {
+        data_view packet;
+        packet.header.session = 5;
+        packet.header.seq = n;
+        packet.header.tick = n;
+        packet.samples = samples;
+        CHECK(client.receive(packet) == client_reserve::arrival::accepted);
+    };
+
+    for (uint32_t n = 1; n <= 3; ++n)
+        receive(n);
+    for (int i = 0; i < 3; ++i)
+        CHECK(client.play_tick(screen));
+    CHECK(!client.play_tick(screen)); // Nothing left
+
+    //  The network is back: 6 to 9 come before 4 and 5, sent again
+    for (uint32_t n = 6; n <= 9; ++n)
+        receive(n);
+    CHECK(!client.play_tick(screen));
+    receive(5);
+    CHECK(!client.play_tick(screen));
+    receive(4);
+    for (int i = 0; i < 6; ++i)
+    {
+        CHECK(client.play_tick(screen));
+        CHECK(!client.sound().empty());
+    }
+    CHECK(client.pauses() == 1);
+}
+
 TEST_CASE("streaming loop: a small memory is enough, and is never overflowed")
 {
     //  play() checks that the client refuses no packet

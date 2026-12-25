@@ -55,7 +55,9 @@ bool client_reserve::play_tick(bitmap &screen)
     if (!playing_)
     {
         const bool full = ticks_in_reserve() >= delay_ || last_seq_ + 1 - next_seq_ >= capacity_;
-        if (waiting_.empty() || !(full || end_known_ || quiet_ > QUIET_TICKS))
+        //  After a cut, new packets may come before the lost ones are sent again
+        const bool holes = waiting_.size() != last_seq_ + 1 - next_seq_;
+        if (waiting_.empty() || !(((full || end_known_) && !holes) || quiet_ > QUIET_TICKS))
             return false;
         playing_ = true;
     }
