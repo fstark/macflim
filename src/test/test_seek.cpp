@@ -2,11 +2,14 @@
 
 #include "../decoder.hpp"
 #include "../encode_images.hpp"
+#include "../file_handle.hpp"
 #include "../grayscale.hpp"
 #include "../profile.hpp"
+#include "../streaming/flim_source.hpp"
 
 #include "../doctest.h"
 
+#include <filesystem>
 #include <memory>
 #include <random>
 #include <vector>
@@ -65,6 +68,7 @@ test_flim encode_flim(const char *profile_name, size_t count, bool starting_imag
     encoding_profile prof;
     encoding_profile::profile_named(profile_name, prof);
     auto settings = encoding_settings::from_profile(prof, "", 30.0, {}, sound);
+    settings.keep_screens = true;
     auto encoded = encode_images(settings, images_of(scenes(count)), starting_image, false);
 
     test_flim result;
@@ -109,18 +113,43 @@ TEST_CASE("seek: the replay draws what the Mac draws")
         for (bool starting_image : {true, false})
         {
             auto t = encode_flim(profile_name, 90, starting_image);
-            replay_screen screen = start_screen(t.fl);
-            bitmap reference = screen.as_bitmap();
-            for (auto &f : t.frames)
+            bitmap screen = start_screen(t.fl);
+            auto frames = index_movie(t.fl);
+            REQUIRE(frames.size() == t.frames.size());
+            for (size_t i = 0; i < frames.size(); i++)
             {
-                screen.apply(f.video.data(), f.video.size());
-                if (!f.video.empty())
-                    apply_delta(reference, f.video);
-                REQUIRE(f.result.has_value());
-                CHECK(screen.as_bitmap() == *f.result);
-                CHECK(screen.as_bitmap() == reference);
+                draw_frame(screen, t.fl, frames[i]);
+                REQUIRE(t.frames[i].result.has_value());
+                CHECK(screen == *t.frames[i].result);
             }
         }
+}
+
+TEST_CASE("flim_source: gives the screen of each frame, then ends")
+{
+    auto t = encode_flim("plus", 20, true);
+    auto path = (std::filesystem::temp_directory_path() / "test_flim_source.flim").string();
+    t.fl.write(file_handle(path, "wb"));
+
+    auto source = make_flim_source(path);
+    for (auto &f : t.frames)
+    {
+        auto screen = source();
+        REQUIRE(screen.has_value());
+        CHECK(*screen == *f.result);
+    }
+    CHECK_FALSE(source().has_value());
+    CHECK_FALSE(source().has_value());
+    std::filesystem::remove(path);
+}
+
+TEST_CASE("index_movie: a frame whose sound goes past its end is refused")
+{
+    auto t = encode_flim("plus", 5, false);
+    auto movie = *t.fl.find_component_data(component_type::movie);
+    movie[2] = 0x7f; //  Size of the sound of the first frame
+    t.fl.set_component(component_type::movie, movie);
+    CHECK_THROWS_AS((void)index_movie(t.fl), flim_error);
 }
 
 TEST_CASE("seek: a flim without initial frame starts from black, as the player clears the screen")
@@ -162,10 +191,10 @@ TEST_CASE("seek: seeking anywhere gives the screen of a normal playback")
             REQUIRE(points.size() == seek_frames.size());
 
             std::mt19937 rng(7);
-            replay_screen playing = start_screen(t.fl);
+            bitmap playing = start_screen(t.fl);
             for (size_t n = 0; n < frames.size(); n++)
             {
-                replay_screen seeking{W, H};
+                bitmap seeking{W, H};
                 for (auto &b : seeking.bytes())
                     b = rng() & 0xff;
                 size_t replayed = 0;
@@ -175,7 +204,7 @@ TEST_CASE("seek: seeking anywhere gives the screen of a normal playback")
                 //  At most two segments: seek points are at most 20 ticks apart, a frame lasts a tick
                 CHECK(replayed <= 40);
 
-                playing.apply(t.frames[n].video.data(), t.frames[n].video.size());
+                apply_delta(playing, t.frames[n].video);
             }
         }
 }

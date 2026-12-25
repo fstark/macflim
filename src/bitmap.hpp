@@ -262,12 +262,19 @@ class bitmap
         return result;
     }
 
-    std::vector<uint8_t> raw_data() const
+    /// The screen, row by row, W/8 bytes per row
+    [[nodiscard]] std::vector<uint8_t> &bytes()
     {
-        std::vector<uint8_t> result;
-        for (size_t i = 0; i != data_.size(); i++)
-            result.push_back(data_[i]);
-        return result;
+        return data_;
+    }
+    [[nodiscard]] const std::vector<uint8_t> &bytes() const
+    {
+        return data_;
+    }
+
+    [[nodiscard]] std::vector<uint8_t> raw_data() const
+    {
+        return data_;
     }
 
     [[nodiscard]] size_t pixel_count() const

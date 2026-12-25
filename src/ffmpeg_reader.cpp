@@ -565,12 +565,6 @@ class ffmpeg_reader final : public input_reader
         index_++;
         return std::make_unique<grayscale>(*current_.image);
     }
-
-    /// Audio is handled by the separate decode_audio() function
-    std::unique_ptr<sound_frame_t> next_sound() override
-    {
-        return nullptr;
-    }
 };
 
 std::unique_ptr<input_reader> make_ffmpeg_reader(const std::string &movie_path, timestamp_t from, timestamp_t duration)

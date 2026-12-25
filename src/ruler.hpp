@@ -147,41 +147,4 @@ class uint32_ruler : public ruler<uint32_t>
     static const uint32_ruler ruler;
 };
 
-template <typename T> class bit_ruler : public ruler<T>
-{
-    constexpr size_t get_T_bitcount() const
-    {
-        return sizeof(T) * 8;
-    }
-
-    constexpr size_t countbits(T v, size_t from, size_t to) const
-    {
-        size_t res = 0;
-        for (auto i = from; i != to; i++)
-            res += !!(v & (1 << i));
-        return res;
-    }
-
-    constexpr size_t distance(T v0, T v1, size_t width) const
-    {
-        size_t res = 0;
-        for (size_t i = 0; i != get_T_bitcount(); i += width)
-        {
-            auto c0 = countbits(v0, i, i + width);
-            auto c1 = countbits(v1, i, i + width);
-            res += std::abs((int)c0 - (int)c1);
-        }
-        return res;
-    }
-
-  public:
-    virtual size_t distance(T v0, T v1) const
-    {
-        size_t v = mypopcount((T)(v0 ^ v1)); //  beware uint16_t ^ uint16_t is an int
-        for (size_t i = 1; i != get_T_bitcount(); i *= 2)
-            v += distance(v0, v1, i * 2);
-        return v;
-    }
-};
-
 } // namespace macflim

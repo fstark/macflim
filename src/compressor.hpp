@@ -263,6 +263,34 @@ template <typename T> class vertical_compressor : public compressor
         return res;
     }
 
+    /// The runs as z16 can store them: sorted, at most 127 items long, and at most 255 items apart
+    [[nodiscard]] std::vector<run<T>> z16_runs(const std::vector<run<T>> &runs) const
+    {
+        constexpr size_t max_run_len = 127;
+        std::vector<run<T>> smaller;
+        for (auto &run : runs)
+        {
+            auto parts = run.split(max_run_len, get_T_width());
+            smaller.insert(std::end(smaller), std::begin(parts), std::end(parts));
+        }
+        std::sort(std::begin(smaller), std::end(smaller), [](auto &a, auto &b) { return a.offset < b.offset; });
+
+        std::vector<run<T>> closer;
+        size_t offset = 0;
+        for (auto &run : smaller)
+        {
+            assert(run.offset < get_T_size());
+            while (run.offset - offset > 255)
+            {
+                offset += 255;
+                closer.push_back({offset, {}});
+            }
+            closer.push_back(run);
+            offset = run.offset;
+        }
+        return closer;
+    }
+
   public:
     vertical_compressor(size_t W, size_t H, const ruler<T> &ruler) : compressor{W, H}, ruler_{ruler} {}
 
@@ -310,10 +338,10 @@ template <typename T> class vertical_compressor : public compressor
             std::clog << std::format("DELTA LIST OF {} elements: [\n", get_T_size());
             for (size_t y = 0; y != H_; y++)
             {
-                std::cerr << std::format("    ");
+                std::clog << std::format("    ");
                 for (size_t x = 0; x != get_T_width(); x++)
-                    std::cerr << std::format("{:3d} ", (long long)delta_[x * H_ + y]);
-                std::cerr << std::format("\n");
+                    std::clog << std::format("{:3d} ", (long long)delta_[x * H_ + y]);
+                std::clog << std::format("\n");
             }
         }
         if (verbose_)
@@ -328,68 +356,19 @@ template <typename T> class vertical_compressor : public compressor
                 assert(run.offset < get_T_size());
             }
 
-        //  Encode the runs
-        std::vector<uint8_t> res;
-
-        const int max_run_len = 127;
-        //  Runs must not contain more than 256 bytes
-        std::vector<run<T>> smaller;
-        for (auto &run : runs)
-        {
-            //  #### : FIXME 32 words on screen
-            auto rs = run.split(max_run_len, get_T_width());
-
-            for (auto &run2 : rs)
-                if (run2.offset >= get_T_size())
-                {
-                    std::clog << std::format("\n{}: at {} {} data elements split:\n", sizeof(T), run.offset,
-                                             run.data.size());
-                    std::clog << std::format("{}: at {} {} data elements\n", sizeof(T), run2.offset, run2.data.size());
-                }
-
-            smaller.insert(std::end(smaller), std::begin(rs), std::end(rs));
-        }
-
-        for (auto &run : smaller)
-        {
-            if (run.offset >= get_T_size())
-                std::clog << "\n\n"
-                          << sizeof(T) << ": at " << run.offset << " " << run.data.size() << " data elements\n";
-            assert(run.offset < get_T_size());
-        }
-
-        //  Sorts the runs
-        std::sort(std::begin(smaller), std::end(smaller), [](auto &a, auto &b) { return a.offset < b.offset; });
-
-        //  Runs must be separated by at most 255 items
-        std::vector<run<T>> closer;
-        size_t offset = 0;
-        for (auto &run : smaller)
-        {
-            while (run.offset - offset > 255)
-            {
-                offset += 255;
-                closer.push_back({offset, {}});
-            }
-            closer.push_back(run);
-            offset = run.offset;
-        }
-
-        for (auto &run : closer)
-            assert(run.offset < get_T_size());
-
-        if (sizeof(T) == 4)
-            closer = runs;
+        if constexpr (sizeof(T) == 2)
+            runs = z16_runs(runs);
 
         if (verbose_)
         {
-            std::sort(std::begin(closer), std::end(closer), [](auto &a, auto &b) { return a.offset < b.offset; });
+            auto sorted = runs;
+            std::sort(std::begin(sorted), std::end(sorted), [](auto &a, auto &b) { return a.offset < b.offset; });
 
-            std::clog << std::format("{} runs of {} bytes = ", closer.size(), sizeof(T) * 8);
+            std::clog << std::format("{} runs of {} bytes = ", sorted.size(), sizeof(T) * 8);
             size_t item_count = 0;
             size_t bits_changed = 0;
 
-            for (auto &run : closer)
+            for (auto &run : sorted)
             {
                 std::clog << std::format("@{}: [ ", run.offset * sizeof(T));
                 for (size_t i = 0; i != run.data.size(); i++)
@@ -397,12 +376,8 @@ template <typename T> class vertical_compressor : public compressor
 
                     auto offset = vertical_from_horizontal(run.offset) + i;
 
-                    if (sizeof(T) == 2)
-                        std::cerr << std::format("{:04x} ", run.data[i] ^ current_data_[offset]);
-                    else
-                    {
-                        std::cerr << std::format("{:08x} ", run.data[i] ^ current_data_[offset]);
-                    }
+                    std::clog << std::format("{:0{}x} ", static_cast<uint32_t>(run.data[i] ^ current_data_[offset]),
+                                             sizeof(T) * 2);
 
                     bits_changed += mypopcount((T)(run.data[i] ^ current_data_[offset]));
                 }
@@ -412,10 +387,11 @@ template <typename T> class vertical_compressor : public compressor
             std::clog << std::format("=> {} changed {} bits\n", item_count, bits_changed);
         }
 
-        //  Encode Z32
-        if (sizeof(T) == 4)
+        //  Encode the runs
+        std::vector<uint8_t> res;
+        if constexpr (sizeof(T) == 4)
         {
-            for (auto &run : closer)
+            for (auto &run : runs)
             {
                 //  Encode T-offset with high 2 bits rotated into low 2 bit positions.
                 //  For T-offset < 16384, this produces the same value as (T-offset * 4),
@@ -440,11 +416,10 @@ template <typename T> class vertical_compressor : public compressor
             apply_delta(current, 0x02, res.data(), res.size());
         }
 
-        //  Encode Z16
-        if (sizeof(T) == 2)
+        else
         {
             size_t z16_offset = 0;
-            for (auto &run : closer)
+            for (auto &run : runs)
             {
                 uint16_t header = ((run.offset - z16_offset) << 8) + run.data.size(); //  oooooooo 0 sssssss
                 z16_offset = run.offset;

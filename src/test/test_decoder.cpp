@@ -264,3 +264,45 @@ TEST_CASE("round-trip: progressive multi-frame convergence")
     //  After several frames, should be close to target
     CHECK(encoder_fb.proximity(target) > 0.5);
 }
+
+// --- Damaged data: an error, and nothing written outside the screen ---
+
+TEST_CASE("apply_delta: empty data draws nothing")
+{
+    auto screen = random_bitmap(42);
+    auto before = screen;
+    apply_delta(screen, std::vector<uint8_t>{});
+    CHECK(screen == before);
+}
+
+TEST_CASE("apply_delta: data outside the screen throws")
+{
+    auto screen = random_bitmap(42);
+    const size_t longs = W * H / 32;
+    auto z32 = [](size_t t_offset, size_t count)
+    {
+        uint16_t stored = ((t_offset & 0x3fff) << 2) | (t_offset >> 14);
+        std::vector<uint8_t> data{
+            0, 0, 0, 2, uint8_t((count - 1) >> 8), uint8_t(count - 1), uint8_t(stored >> 8), uint8_t(stored)};
+        data.resize(data.size() + count * 4);
+        return data;
+    };
+
+    CHECK_NOTHROW(apply_delta(screen, z32(longs, 1))); //  The last long
+    CHECK_THROWS_AS(apply_delta(screen, z32(longs + 1, 1)), flim_error);
+    CHECK_THROWS_AS(apply_delta(screen, z32(longs, 2)), flim_error);
+    CHECK_THROWS_AS(apply_delta(screen, std::vector<uint8_t>{0, 0, 0, 2, 0, 1, 0, 0, 1, 1, 1, 1}), flim_error);
+
+    //  z16: jumps of 255 with an empty run, until past the end
+    std::vector<uint8_t> z16{0, 0, 0, 1};
+    for (size_t at = 0; at <= W * H / 16; at += 255)
+        z16.insert(z16.end(), {255, 0});
+    z16.insert(z16.end(), {0, 1, 0xaa, 0xaa});
+    CHECK_THROWS_AS(apply_delta(screen, z16), flim_error);
+
+    //  lines: 64 bytes past the end, then less data than announced
+    std::vector<uint8_t> lines{0, 0, 0, 4, 0, 64, uint8_t((W * H / 8) >> 8), uint8_t(W * H / 8)};
+    lines.resize(lines.size() + 64);
+    CHECK_THROWS_AS(apply_delta(screen, lines), flim_error);
+    CHECK_THROWS_AS(apply_delta(screen, std::vector<uint8_t>{0, 0, 0, 4, 0, 64, 0, 0, 1, 2}), flim_error);
+}

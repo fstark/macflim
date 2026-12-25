@@ -32,7 +32,9 @@
 //  The static parts of the screen (often a black background) are in every seek point: packing
 //  makes them about ten times smaller.
 
+#include "bitmap.hpp"
 #include "flim.hpp"
+#include "flim_reader.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -40,73 +42,6 @@
 
 namespace macflim
 {
-
-//  Where a frame is in the movie component, and when it plays
-struct movie_frame
-{
-    size_t offset = 0;       //  Offset of the frame in the movie component
-    size_t size = 0;         //  Size of the frame
-    size_t ticks = 0;        //  Number of ticks the frame is displayed
-    size_t tick = 0;         //  Tick at which the frame is drawn
-    size_t video_offset = 0; //  Offset of the video data (codec header) in the movie component
-    size_t video_size = 0;   //  Size of the video data
-};
-
-//  Frames of a flim, from its toc and movie components
-[[nodiscard]] std::vector<movie_frame> index_movie(const flim &fl);
-
-//  Width and height of a flim, from its info component
-[[nodiscard]] std::pair<size_t, size_t> flim_size(const flim &fl);
-
-//  A range of bytes of the screen (row by row, W/8 bytes per row)
-struct byte_range
-{
-    size_t offset;
-    size_t size;
-};
-
-//  The bytes of the screen a frame's video data writes (an inversion writes nothing:
-//  it keeps the information already on screen)
-void video_writes(const uint8_t *video, size_t size, size_t W, size_t H, std::vector<byte_range> &out);
-
-//  The screen of a Mac playing a flim, row by row
-class replay_screen
-{
-    size_t W_;
-    size_t H_;
-    std::vector<uint8_t> bytes_;
-
-  public:
-    //  Black, as the player clears the screen (on the Mac, black is 1)
-    replay_screen(size_t W, size_t H) : W_{W}, H_{H}, bytes_(W * H / 8, 0xff) {}
-    explicit replay_screen(const bitmap &image);
-
-    //  Draws a frame's video data (with its codec header)
-    void apply(const uint8_t *video, size_t size);
-
-    [[nodiscard]] size_t W() const
-    {
-        return W_;
-    }
-    [[nodiscard]] size_t H() const
-    {
-        return H_;
-    }
-    [[nodiscard]] std::vector<uint8_t> &bytes()
-    {
-        return bytes_;
-    }
-    [[nodiscard]] const std::vector<uint8_t> &bytes() const
-    {
-        return bytes_;
-    }
-    [[nodiscard]] bitmap as_bitmap() const;
-
-    bool operator==(const replay_screen &other) const = default;
-};
-
-//  The screen a flim starts from: its initial frame, or black
-[[nodiscard]] replay_screen start_screen(const flim &fl);
 
 struct seek_point
 {
@@ -133,7 +68,7 @@ enum class seek_placement
 
 //  The z32 video data that writes the longs of the screen marked in needed (one per long,
 //  row by row), with their values from the screen
-[[nodiscard]] std::vector<uint8_t> encode_longs(const replay_screen &screen, const std::vector<bool> &needed);
+[[nodiscard]] std::vector<uint8_t> encode_longs(const bitmap &screen, const std::vector<bool> &needed);
 
 //  PackBits (as the Mac toolbox): a byte n then n+1 bytes (n in 0..127), or a byte -n then one
 //  byte repeated n+1 times (n in 1..127)
@@ -151,6 +86,6 @@ enum class seek_placement
 //  any screen: draws the seek point, then replays the frames up to n. replayed is set to
 //  the number of frames replayed
 void seek_to(const flim &fl, const std::vector<movie_frame> &frames, const std::vector<seek_point> &points, size_t n,
-             replay_screen &screen, size_t *replayed = nullptr);
+             bitmap &screen, size_t *replayed = nullptr);
 
 } // namespace macflim

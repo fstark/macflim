@@ -10,6 +10,21 @@
 namespace macflim
 {
 
+/// Dithers source into dest. With error diffusion, stability keeps dots where they were in the previous image
+inline void dither_image(grayscale &dest, const grayscale &source, const grayscale &previous,
+                         const dithering_parameters &dp, float stability)
+{
+    if (dp.dither == grayscale::dithering::error_diffusion)
+        error_diffusion(dest, source, previous, stability, *get_error_diffusion_by_name(dp.error_algorithm),
+                        dp.error_bleed, dp.error_bidi);
+    else if (dp.dither == grayscale::dithering::ordered)
+        ordered_dither(dest, source, previous);
+    else if (dp.dither == grayscale::dithering::blue_noise)
+        blue_noise_dither(dest, source, previous);
+    else
+        throw config_error("Unknown dithering option", std::to_string(static_cast<int>(dp.dither)));
+}
+
 /// This will dither a series of images, using the previous ones to minimize artifacts
 /// Size of the output is the same as the size of the initial image
 class ditherer
@@ -46,15 +61,7 @@ class ditherer
 
         grayscale dithered_image(W_, H_); //  The next dithered image
 
-        if (dp_.dither == grayscale::dithering::error_diffusion)
-            error_diffusion(dithered_image, filtered_image, dithered_image_, dp_.stability,
-                            *get_error_diffusion_by_name(dp_.error_algorithm), dp_.error_bleed, dp_.error_bidi);
-        else if (dp_.dither == grayscale::dithering::ordered)
-            ordered_dither(dithered_image, filtered_image, dithered_image_);
-        else if (dp_.dither == grayscale::dithering::blue_noise)
-            blue_noise_dither(dithered_image, filtered_image, dithered_image_);
-        else
-            throw config_error("Unknown dithering option", std::to_string(static_cast<int>(dp_.dither)));
+        dither_image(dithered_image, filtered_image, dithered_image_, dp_, dp_.stability);
 
         watermark(dithered_image, dp_.watermark);
 

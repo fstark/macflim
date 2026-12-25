@@ -216,24 +216,6 @@ TEST_CASE("filesystem_reader - zero count")
     std::filesystem::remove(filename);
 }
 
-TEST_CASE("filesystem_reader - next_sound returns nullptr")
-{
-    std::string pattern = temp_pattern();
-
-    grayscale img(512, 342);
-    fill(img, 0.5);
-    std::string filename = simplesprintf(pattern, 0);
-    write_grayscale(filename, img);
-
-    auto reader = make_filesystem_reader(pattern, 24.0, 0, 1);
-
-    // next_sound() should return nullptr (not implemented)
-    auto sound = reader->next_sound();
-    CHECK(sound == nullptr);
-
-    std::filesystem::remove(filename);
-}
-
 TEST_CASE("filesystem_reader - pattern with different digit counts")
 {
     SUBCASE("2 digits")

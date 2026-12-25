@@ -48,12 +48,6 @@ class filesystem_reader final : public input_reader
         std::clog << "." << std::flush;
         return image;
     }
-
-    /// The sound comes from another file, see read_raw_sound() and decode_audio()
-    std::unique_ptr<sound_frame_t> next_sound() override
-    {
-        return nullptr;
-    }
 };
 
 std::unique_ptr<input_reader> make_filesystem_reader(const std::string &file_pattern, double fps, size_t from_index,

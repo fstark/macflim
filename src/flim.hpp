@@ -134,7 +134,7 @@ class flim
 
   public:
     //  Construct an empty flim for building in memory
-    flim() = default;
+    flim() : flim(std::string{}) {}
 
     //  Construct a flim with a comment (for encoding)
     explicit flim(const std::string &comment);
@@ -185,7 +185,7 @@ class flim
 
     //  --- Building ---
 
-    void add_component(component_type type, const std::vector<uint8_t> &data);
+    void add_component(component_type type, std::vector<uint8_t> data);
 
     //  Replaces the component of that type, or adds it. Players up to 2.1.0 want component i to
     //  be of type i: missing components before it are added empty, which means absent. Throws if

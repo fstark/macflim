@@ -29,6 +29,7 @@ encoding_settings test_settings(double fps, const std::vector<sound_frame_t> &so
     settings.codecs = {make_codec("z16", W, H)};
     settings.byterate = 1000;
     settings.group = false;
+    settings.keep_screens = true;
     return settings;
 }
 
