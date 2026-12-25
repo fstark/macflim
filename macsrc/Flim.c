@@ -739,13 +739,25 @@ Boolean FlimSeekFind( FlimPtr flim, long targetTick, Boolean forward, Ptr buffer
 
 //	-------------------------------------------------------------------
 
+#define kPosterSize	(128/8*86L)
+
 PicHandle FlimCreatePoster( FlimPtr flim )
 {
-	Ptr poster = FlimReadStreamNewPtr( flim, kFlimStreamPoster );
+	Ptr poster;
 	BitMap posterBits;
 	RgnHandle saveClip;
 	PicHandle posterHandle;
-	
+	Size i;
+
+	if (flim->streamCount>kFlimStreamPoster && flim->streams[kFlimStreamPoster].size>=kPosterSize)
+		poster = FlimReadStreamNewPtr( flim, kFlimStreamPoster );
+	else
+	{		//	No poster: white
+		poster = NewPtrNoFail( kPosterSize );
+		for (i=0;i!=kPosterSize;i++)
+			poster[i] = 0;
+	}
+
 	posterBits.baseAddr = poster;
 	posterBits.rowBytes = 128/8;
 	SetRect( &posterBits.bounds, 0, 0, 128, 86 );
