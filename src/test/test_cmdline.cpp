@@ -5,7 +5,9 @@
 
 #include "../errors.hpp"
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 
 namespace macflim
 {
@@ -1078,4 +1080,68 @@ TEST_CASE("cmdline: refuses values that can't work")
     CHECK_THROWS_AS((void)parse("--error-algorithm", "foo"), macflim::config_error);
     CHECK_NOTHROW((void)parse("--fps", "23.976"));
     CHECK_NOTHROW((void)parse("--fps-ratio", "2"));
+}
+
+TEST_CASE("cmdline: check_outputs refuses to overwrite what we read")
+{
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "test_check_outputs";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const auto file = [&](const char *name) { return (dir / name).string(); };
+    std::ofstream(file("video.mp4")) << "video";
+
+    macflim::program_options opts;
+    opts.flim_file = file("out.flim");
+    opts.input_file = file("video.mp4");
+    CHECK_NOTHROW(macflim::check_outputs(opts));
+
+    SUBCASE("same name")
+    {
+        opts.mp4_file = file("video.mp4");
+        CHECK_THROWS_AS(macflim::check_outputs(opts), macflim::config_error);
+    }
+    SUBCASE("same file, written differently")
+    {
+        opts.gif_file = file("missing/../video.mp4");
+        CHECK_THROWS_AS(macflim::check_outputs(opts), macflim::config_error);
+    }
+    SUBCASE("hard link to the input")
+    {
+        fs::create_hard_link(file("video.mp4"), file("link.mp4"));
+        opts.mp4_file = file("link.mp4");
+        CHECK_THROWS_AS(macflim::check_outputs(opts), macflim::config_error);
+    }
+    SUBCASE("subtitles and cache")
+    {
+        opts.srt_file = file("video.srt");
+        opts.cache_file = file("cache.mp4");
+        opts.mp4_file = file("cache.mp4");
+        CHECK_THROWS_AS(macflim::check_outputs(opts), macflim::config_error);
+        opts.mp4_file = "";
+        opts.flim_file = file("video.srt");
+        CHECK_THROWS_AS(macflim::check_outputs(opts), macflim::config_error);
+    }
+    SUBCASE("patterns of images")
+    {
+        opts.input_file = file("in-%06d.pgm");
+        for (const char *pattern : {"in-%06d.pgm", "in-%d.pgm", "in-%03d.pgm"})
+        {
+            CAPTURE(pattern);
+            opts.pgm_pattern = file(pattern);
+            CHECK_THROWS_AS(macflim::check_outputs(opts), macflim::config_error);
+        }
+        opts.pgm_pattern = file("out-%06d.pgm");
+        CHECK_NOTHROW(macflim::check_outputs(opts));
+    }
+    SUBCASE("a % that isn't a pattern")
+    {
+        opts.input_file = file("100% video.mp4");
+        opts.mp4_file = file("100% preview.mp4");
+        CHECK_NOTHROW(macflim::check_outputs(opts));
+        opts.mp4_file = opts.input_file;
+        CHECK_THROWS_AS(macflim::check_outputs(opts), macflim::config_error);
+    }
+
+    fs::remove_all(dir);
 }

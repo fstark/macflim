@@ -407,4 +407,39 @@ program_options parse_arguments(int argc, char **argv)
     return opts;
 }
 
+void check_outputs(const program_options &opts)
+{
+    //  Names can be patterns, like image-%06d.pgm: compare the names of two images, as %d and
+    //  %03d are the same from 100
+    auto name = [](const std::string &path, int image)
+    {
+        try
+        {
+            return simplesprintf(path, image);
+        }
+        catch (const std::runtime_error &)
+        {
+            return path; //  Just a name with a % in it
+        }
+    };
+
+    const std::pair<const char *, const std::string &> outputs[] = {
+        {"--flim", opts.flim_file},
+        {"--mp4", opts.mp4_file},
+        {"--gif", opts.gif_file},
+        {"--pgm", opts.pgm_pattern},
+        {"--pgm-poster", opts.pgm_poster_pattern},
+        {"--pgm-diff", opts.diff_pattern},
+        {"--pgm-change", opts.change_pattern},
+        {"--pgm-target", opts.target_pattern},
+    };
+
+    //  When the input is a URL, the cache is what we read
+    for (const auto &input : {opts.input_file, opts.cache_file, opts.srt_file})
+        for (const auto &[option, output] : outputs)
+            for (int image : {1, 1'000'000})
+                if (!input.empty() && !output.empty() && same_file(name(input, image), name(output, image)))
+                    throw config_error(std::format("{} would overwrite an input file", option), output);
+}
+
 } // namespace macflim
