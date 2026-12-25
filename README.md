@@ -179,7 +179,7 @@ Creates a 512x342 60fps mp4 file that renders the flim exactly, with its associa
 
 ### --pgm **pattern**
 
-Write every generated frame as a pgm file. This is useful to embed a specific frame in a web site, or to look at the detail of the generation of different sets of parameters. The pattern should contain a single '%d', which will be replaced by the frame number. Existing files with this pattern will be removed. Again, if one uses '%s', the app will crash. Example: ``--pgm out-%06d.pgm``. Beware: it is an extremely efficient way to generate tens of thousands of files. Note that the files matching the pattern are removed before generation.
+Write every generated frame as a pgm file. This is useful to embed a specific frame in a web site, or to look at the detail of the generation of different sets of parameters. The pattern should contain a single '%d', which will be replaced by the frame number (``%06d`` pads it with zeros to 6 digits). Example: ``--pgm out-%06d.pgm``. Beware: it is an extremely efficient way to generate tens of thousands of files. Note that the files matching the pattern are removed before generation.
 
 ### --gif **file**
 

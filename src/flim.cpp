@@ -2,6 +2,7 @@
 
 #include "errors.hpp"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -141,29 +142,34 @@ uint16_t flim::compute_checksum() const
 
 //  --- flim::write ---
 
+static void write_or_throw(const file_handle &fh, const void *data, size_t size)
+{
+    if (::fwrite(data, 1, size, fh.get()) != size)
+        throw io_error(std::format("Cannot write the flim ({})", std::strerror(errno)), fh.path());
+}
+
 void flim::write_u16(const file_handle &fh, uint16_t v)
 {
-    FILE *f = fh.get();
-    uint8_t b = v / 256;
-    ::fwrite(&b, 1, 1, f);
-    b = v % 256;
-    ::fwrite(&b, 1, 1, f);
+    uint8_t bytes[] = {static_cast<uint8_t>(v / 256), static_cast<uint8_t>(v % 256)};
+    write_or_throw(fh, bytes, sizeof(bytes));
 }
 
 void flim::write_bytes(const file_handle &fh, const std::vector<uint8_t> &v)
 {
-    FILE *f = fh.get();
-    ::fwrite(v.data(), v.size(), 1, f);
+    write_or_throw(fh, v.data(), v.size());
 }
 
 void flim::write(const file_handle &fh) const
 {
-    FILE *f = fh.get();
-    ::fwrite(comment_.c_str(), COMMENT_SIZE, 1, f);
+    write_or_throw(fh, comment_.c_str(), COMMENT_SIZE);
     write_u16(fh, compute_checksum());
     write_bytes(fh, serialize_header());
     for (auto &blob : blobs_)
         write_bytes(fh, blob);
+
+    //  A full disk may only be noticed now
+    if (::fflush(fh.get()) != 0)
+        throw io_error(std::format("Cannot write the flim ({})", std::strerror(errno)), fh.path());
 }
 
 //  --- Building helpers ---
@@ -210,7 +216,11 @@ void flim::add(const std::vector<frame> &frames)
     {
         size_t prev_size = movie_data.size();
         f.serialize(movie_data);
-        write2(ot, movie_data.size() - prev_size);
+        size_t size = movie_data.size() - prev_size;
+        if (size > frame::max_size)
+            throw flim_error(std::format("Frame {} is too large for MacFlim: {} bytes, the maximum is {}",
+                                         &f - frames.data(), size, frame::max_size));
+        write2(ot, size);
     }
 
     add_component(component_type::movie, movie_data);

@@ -158,6 +158,25 @@ void validate_and_finalize(program_options &opts, [[maybe_unused]] const std::st
     }
 }
 
+/// The value of an option that must be a number above 0
+double positive_value(arg_iterator &args, const char *option)
+{
+    auto text = std::string(args.next_value());
+    double value = std::stod(text);
+    if (!(value > 0))
+        throw config_error(std::format("{} must be above 0", option), text);
+    return value;
+}
+
+int positive_int_value(arg_iterator &args, const char *option)
+{
+    auto text = std::string(args.next_value());
+    int value = std::stoi(text);
+    if (value <= 0)
+        throw config_error(std::format("{} must be at least 1", option), text);
+    return value;
+}
+
 /// Build the dispatch table mapping --flag to handler.
 /// Each handler consumes its value from the iterator.
 const std::unordered_map<std::string_view, flag_handler> &flag_dispatch_table()
@@ -199,12 +218,12 @@ const std::unordered_map<std::string_view, flag_handler> &flag_dispatch_table()
         // --- Profile field setters ---
         {"--byterate",
          [](arg_iterator &args, program_options &opts)
-         { opts.custom_profile.set_byterate(std::stoi(std::string(args.next_value()))); }},
+         { opts.custom_profile.set_byterate(positive_int_value(args, "--byterate")); }},
         {"--fps",
-         [](arg_iterator &args, program_options &opts) { opts.fps = std::stod(std::string(args.next_value())); }},
+         [](arg_iterator &args, program_options &opts) { opts.fps = positive_value(args, "--fps"); }},
         {"--fps-ratio",
          [](arg_iterator &args, program_options &opts)
-         { opts.custom_profile.set_fps_ratio(std::stoi(std::string(args.next_value()))); }},
+         { opts.custom_profile.set_fps_ratio(positive_int_value(args, "--fps-ratio")); }},
         {"--group",
          [](arg_iterator &args, program_options &opts)
          { opts.custom_profile.set_group(bool_from(args.next_value())); }},

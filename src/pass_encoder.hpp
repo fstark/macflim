@@ -58,6 +58,7 @@ class pass_encoder
     pass_encoder(const encoding_settings &settings, const encoder_state &start);
 
     /// Encodes the next image of the video. Returns the quality reached (1 = target reached).
+    /// Above 60 images per second, some images are shown for no tick at all: they are skipped.
     double add(const grayscale &image);
 
     /// Encodes a target given directly, without dithering (used to close a loop on an exact
@@ -80,6 +81,8 @@ class pass_encoder
     }
 
   private:
+    [[nodiscard]] size_t next_image_ticks() const;
+    void add_frame(const bitmap &target, size_t ticks);
     [[nodiscard]] std::vector<uint8_t> next_sound(size_t ticks);
     void log_progress() const;
 };

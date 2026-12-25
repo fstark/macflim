@@ -31,7 +31,7 @@ The sound is decoded separately, mixed to mono, scaled to use the full 8-bit ran
 
 Each image is shown from its time in the video until the next image's time, rounded to ticks. A 24 fps video gives frames of 2 or 3 ticks, alternating.
 
-On most Macs each tick is a separate frame, so a 3-tick image becomes 3 frames. Each keeps refining the same target, with one tick of budget and one tick of sound. With **grouping** (the `se30`, `xl` and `perfect` profiles), the image is one frame of 3 ticks with 3 ticks of budget: fewer, larger screen updates, matching the video's own rhythm.
+On most Macs each tick is a separate frame, so a 3-tick image becomes 3 frames. Each keeps refining the same target, with one tick of budget and one tick of sound. With **grouping** (the `se30`, `xl` and `perfect` profiles), the image is one frame of 3 ticks with 3 ticks of budget: fewer, larger screen updates, matching the video's own rhythm. An image shown for more than 12 ticks (less than 5 images per second) is still cut into several frames, because MacFlim can't read a frame of more than 32767 bytes. Above 60 images per second, the images that would get no tick are skipped.
 
 ### 3. Making targets: from a grayscale image to black and white
 

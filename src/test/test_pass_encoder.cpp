@@ -7,6 +7,7 @@
 
 #include "../doctest.h"
 
+#include "../frame.hpp"
 #include <vector>
 
 namespace macflim
@@ -210,6 +211,50 @@ TEST_CASE("pass_encoder: the end state is the last screen")
     pass.add(gray(0.3f));
     pass.add(gray(0.6f));
     CHECK(pass.end_state().screen == *pass.frames().back().result);
+}
+
+TEST_CASE("pass_encoder: above 60 images per second, images without a tick are skipped")
+{
+    std::vector<sound_frame_t> sound(300);
+    for (double fps : {61.0, 90.0, 120.0, 240.0})
+        for (bool group : {false, true})
+        {
+            auto settings = test_settings(fps, sound);
+            settings.group = group;
+            pass_encoder pass{settings, encoder_state::black(W, H)};
+            for (int i = 0; i != 50; i++)
+                pass.add(gray(i / 50.0f));
+
+            size_t ticks = 0;
+            for (const auto &f : pass.frames())
+                ticks += f.ticks;
+            CAPTURE(fps);
+            CHECK(ticks == ticks_from_frame(50, fps));
+        }
+}
+
+TEST_CASE("pass_encoder: long images are cut into frames MacFlim can read")
+{
+    std::vector<sound_frame_t> sound(1000);
+    auto settings = test_settings(0.5, sound);
+    settings.group = true;
+    settings.byterate = 6000;
+    settings.codecs = {make_codec("z32", W, H)};
+    pass_encoder pass{settings, encoder_state::black(W, H)};
+
+    bitmap target(W, H);
+    target.randomize(42);
+    pass.add_target(target);
+
+    REQUIRE(pass.frames().size() == 120 / frame::max_ticks);
+    for (const auto &f : pass.frames())
+    {
+        std::vector<uint8_t> data;
+        f.serialize(data);
+        CHECK(data.size() <= frame::max_size);
+        CHECK(f.audio.size() == f.ticks * 370);
+    }
+    CHECK(pass.end_state().screen == target);
 }
 
 } // namespace macflim

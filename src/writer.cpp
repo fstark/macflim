@@ -450,13 +450,17 @@ class pgm_writer final : public output_writer
   public:
     pgm_writer(const std::string &pattern) : pattern_{pattern}
     {
+        if (simplesprintf(pattern_, 1) == simplesprintf(pattern_, 2))
+            throw config_error("The name of pgm files must contain '%d' or '%06d', for the number of the image",
+                               pattern_);
+
         // Clean up old files matching this pattern
         delete_files_of_pattern(pattern_);
     }
 
     void write_frame(const grayscale &img, [[maybe_unused]] const sound_frame_t &snd) override
     {
-        std::string buffer = std::vformat(pattern_, std::make_format_args(frame_num_));
+        std::string buffer = simplesprintf(pattern_, frame_num_);
         write_grayscale(buffer.c_str(), img);
         frame_num_++;
     }

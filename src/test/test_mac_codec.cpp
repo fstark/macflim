@@ -209,8 +209,9 @@ TEST_CASE("mac decoder: z32")
         {
             auto initial = random_bitmap(g.flim_W, g.flim_H, 1);
             auto screen = initial;
-            auto result = encode_frame(screen, random_bitmap(g.flim_W, g.flim_H, 2),
-                                       {make_codec("z32", g.flim_W, g.flim_H)}, budget);
+            //  The result refers to the codecs: they must outlive it
+            const std::vector<codec_spec> codecs = {make_codec("z32", g.flim_W, g.flim_H)};
+            auto result = encode_frame(screen, random_bitmap(g.flim_W, g.flim_H, 2), codecs, budget);
             auto data = result.get_video_encoded_data();
             check_same_picture(g, kZ32, initial, {data.begin() + 4, data.end()});
         }

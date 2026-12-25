@@ -1,9 +1,12 @@
 #include "../flimencoder.hpp"
 
 #include "../doctest.h"
+
+#include "../errors.hpp"
 #include "../file_handle.hpp"
 #include "../flim.hpp"
 #include "../profile.hpp"
+#include "../writer.hpp"
 
 #include <filesystem>
 
@@ -106,6 +109,21 @@ TEST_SUITE("flimencoder")
         // All setters execute successfully (no exceptions)
         CHECK(true);
     }
+}
+
+TEST_CASE("pgm writer: numbers the files, and refuses a name without a number")
+{
+    auto directory = std::filesystem::temp_directory_path();
+    auto writer = make_pgm_writer((directory / "test_pgm_writer-%03d.pgm").string());
+    grayscale img(8, 8);
+    fill(img, 0.5);
+    writer->write_frame(img, {});
+    writer->write_frame(img, {});
+    CHECK(std::filesystem::remove(directory / "test_pgm_writer-001.pgm"));
+    CHECK(std::filesystem::remove(directory / "test_pgm_writer-002.pgm"));
+
+    CHECK_THROWS_AS((void)make_pgm_writer("out.pgm"), config_error);
+    CHECK_THROWS_AS((void)make_pgm_writer("out-{:03}.pgm"), config_error);
 }
 
 } // namespace macflim

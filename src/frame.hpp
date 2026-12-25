@@ -16,6 +16,20 @@ namespace macflim
 /// Unit of encoded data for a single screen update with video delta and audio.
 struct frame
 {
+    /// MacFlim reads the size of a frame as a signed 16 bits number
+    static constexpr size_t max_size = 32767;
+
+    /// Images shown for longer are cut into several frames. It leaves enough room for the video, and the
+    /// silence MacFlim plays for muted flims is 12 ticks long.
+    static constexpr size_t max_ticks = 12;
+
+    /// The bytes of video that fit in a frame with its sound. Codecs can exceed their budget by a few bytes.
+    static constexpr size_t max_video_size(size_t ticks)
+    {
+        constexpr size_t margin = 256;
+        return max_size - (2 + ticks * 370 + 8 + 2) - margin;
+    }
+
     frame(size_t W, size_t H) : target{std::in_place, W, H}, result{std::in_place, W, H} {}
 
     std::optional<bitmap> target; //  What we wanted to draw
