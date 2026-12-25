@@ -63,3 +63,10 @@ samples/**/*.mkv
 samples/**/*.mov
 samples/**/*.webm
 samples/**/*.flim
+samples/out/
+
+# Loop and sound test clips (samples/README.md has the commands to make them)
+loop-tests/
+
+# Window settings of the emulator
+imgui.ini
