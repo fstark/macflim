@@ -51,7 +51,7 @@ class streaming_session
 {
   public:
     streaming_session(frame_source source, std::vector<codec_spec> codecs, const session_config &config,
-                      std::unique_ptr<transport> transport, size_t width, size_t height);
+                      std::shared_ptr<transport> transport, size_t width, size_t height);
 
     enum class state
     {
@@ -90,7 +90,7 @@ class streaming_session
     frame_source source_;
     std::vector<codec_spec> codecs_;
     session_config config_;
-    std::unique_ptr<transport> transport_;
+    std::shared_ptr<transport> transport_; // The next session will use it too
 
     client_state_tracker tracker_;
     adaptive_rate_controller rate_ctrl_;

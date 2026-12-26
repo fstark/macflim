@@ -5,6 +5,7 @@
 ///
 /// Loads a .flim file, waits for a client HELLO on the given UDP port (default 5004),
 /// then stays half a second ahead of what the client plays. See docs/STREAMING-SOUND.md.
+/// Serves one client after the other, until Ctrl-C.
 
 #include "codec_spec.hpp"
 #include "flim.hpp"
@@ -18,6 +19,7 @@
 #include <cstdlib>
 #include <format>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <string>
 #include <string_view>
@@ -107,36 +109,25 @@ std::vector<codec_spec> build_codecs(const hello_packet &hello, size_t width, si
     return codecs;
 }
 
-int run_server(const server_config &config)
+/// Plays the flim to the client that just said hello
+void serve_client(const server_config &config, const flim_info &info, const std::shared_ptr<udp_transport> &tp,
+                  const hello_packet &hello)
 {
-    if (config.max_byterate > 0)
-        std::clog << std::format("Max byterate override: {}\n", config.max_byterate);
-    std::clog << std::format("Loading {}\n", config.flim_path);
-    auto info = read_flim_info(config.flim_path);
-    std::clog << std::format("{}x{}, {} frames, byterate {}\n", info.width, info.height, info.frame_count,
-                             info.byterate);
+    std::clog << std::format("Client connected from {}: {}x{}, byterate {}, {} codecs, delay {} ticks\n",
+                             tp->client_address(), hello.width, hello.height, hello.byterate, hello.num_codecs,
+                             hello.delay);
 
-    //  Bind UDP socket and wait for a client
-    auto tp = std::make_unique<udp_transport>(config.port);
-    std::clog << std::format("Listening on UDP port {}...\n", config.port);
-
-    auto hello = tp->wait_for_hello([] { return g_running != 0; });
-    if (!hello)
-        return EXIT_SUCCESS;
-    std::clog << std::format("Client connected: {}x{}, byterate {}, {} codecs, delay {} ticks\n", hello->width,
-                             hello->height, hello->byterate, hello->num_codecs, hello->delay);
-
-    auto codecs = build_codecs(*hello, info.width, info.height);
+    auto codecs = build_codecs(hello, info.width, info.height);
     auto source = make_flim_source(config.flim_path);
 
     //  Use the smallest of server-configured, client-requested, and flim-native byterate
-    size_t byterate = std::min<size_t>(hello->byterate, info.byterate);
+    size_t byterate = std::min<size_t>(hello.byterate, info.byterate);
     if (config.max_byterate > 0)
         byterate = std::min(byterate, config.max_byterate);
 
     session_config sc;
     sc.max_byterate = byterate;
-    sc.delay = std::clamp<uint32_t>(hello->delay, 1, MAX_DELAY);
+    sc.delay = std::clamp<uint32_t>(hello.delay, 1, MAX_DELAY);
     sc.session = static_cast<uint16_t>(std::random_device{}() % 65535 + 1);
 
     hello_ack_packet ack;
@@ -152,11 +143,11 @@ int run_server(const server_config &config)
     std::clog << std::format("Session {}: {} codecs, byterate {}, delay {} ticks\n", sc.session, codecs.size(),
                              byterate, sc.delay);
 
-    streaming_session session(std::move(source), std::move(codecs), sc, std::move(tp), info.width, info.height);
+    streaming_session session(std::move(source), std::move(codecs), sc, tp, info.width, info.height);
 
     const auto start = std::chrono::steady_clock::now();
     auto state = streaming_session::state::streaming;
-    for (size_t i = 0; g_running && state == streaming_session::state::streaming; ++i)
+    for (size_t i = 0; g_running && state == streaming_session::state::streaming && !tp->client_restarted(); ++i)
     {
         const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
         state = session.step(elapsed.count() * 60);
@@ -175,9 +166,27 @@ int run_server(const server_config &config)
     std::clog << std::format("\n{}: {} ticks, {} packets, {} KB, {} sent again, {} lost\n",
                              state == streaming_session::state::finished      ? "Finished"
                              : state == streaming_session::state::client_gone ? "The client is gone"
+                             : tp->client_restarted()                         ? "The client starts again"
                                                                               : "Stopped",
                              s.client_tick, s.packets_sent, s.bytes_sent / 1024, s.packets_resent, s.packets_lost);
+}
 
+int run_server(const server_config &config)
+{
+    if (config.max_byterate > 0)
+        std::clog << std::format("Max byterate override: {}\n", config.max_byterate);
+    std::clog << std::format("Loading {}\n", config.flim_path);
+    const auto info = read_flim_info(config.flim_path);
+    std::clog << std::format("{}x{}, {} frames, byterate {}\n", info.width, info.height, info.frame_count,
+                             info.byterate);
+
+    const auto tp = std::make_shared<udp_transport>(config.port);
+    while (g_running)
+    {
+        std::clog << std::format("Listening on UDP port {}. Ctrl-C to stop\n", config.port);
+        if (const auto hello = tp->wait_for_hello([] { return g_running != 0; }))
+            serve_client(config, info, tp, *hello);
+    }
     return EXIT_SUCCESS;
 }
 

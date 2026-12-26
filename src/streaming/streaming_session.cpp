@@ -59,7 +59,7 @@ constexpr double CLIENT_GONE = 600;
 } // namespace
 
 streaming_session::streaming_session(frame_source source, std::vector<codec_spec> codecs, const session_config &config,
-                                     std::unique_ptr<transport> tp, size_t width, size_t height)
+                                     std::shared_ptr<transport> tp, size_t width, size_t height)
     : source_{std::move(source)}, codecs_{std::move(codecs)}, config_{config}, transport_{std::move(tp)},
       tracker_{[&]
                {

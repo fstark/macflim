@@ -55,7 +55,8 @@ int platform_last_error()
 
 bool platform_would_block(int err)
 {
-    return err == WSAEWOULDBLOCK;
+    //  WSAECONNRESET: an earlier packet reached a computer where nobody listens any more
+    return err == WSAEWOULDBLOCK || err == WSAECONNRESET;
 }
 
 } // namespace
@@ -114,6 +115,13 @@ struct udp_transport::impl
     sockaddr_in client_addr = {};
     bool has_client = false;
     std::vector<uint8_t> hello_ack; // To send again, until the client gets it
+
+    //  HELLOs from the computer of the client since its last feedback. A client that plays sends
+    //  several feedbacks per second, and a new one sends one HELLO per second
+    int new_hellos = 0;
+    std::optional<hello_packet> next_hello; // Of the client that restarted
+    sockaddr_in next_addr = {};
+    static constexpr int RESTARTED = 2;
 
     static constexpr size_t MAX_PACKET = 65536;
 
@@ -206,16 +214,26 @@ std::optional<feedback_packet> udp_transport::receive_feedback()
     while (auto n = impl_->recv_from(buf.data(), buf.size(), from))
     {
         const auto &client = impl_->client_addr;
-        if (from.sin_addr.s_addr != client.sin_addr.s_addr || from.sin_port != client.sin_port)
+        if (from.sin_addr.s_addr != client.sin_addr.s_addr)
             continue;
-        if (auto fb = parse_feedback(buf.data(), static_cast<size_t>(n)))
+        const bool same_port = from.sin_port == client.sin_port;
+        if (auto fb = parse_feedback(buf.data(), static_cast<size_t>(n)); fb && same_port)
         {
             impl_->hello_ack.clear();
+            impl_->new_hellos = 0;
+            impl_->next_hello.reset();
             return fb;
         }
-        //  A HELLO after some feedback is a client that restarted: this session isn't for it
-        if (!impl_->hello_ack.empty() && parse_hello(buf.data(), static_cast<size_t>(n)))
-            impl_->send_to_client(impl_->hello_ack);
+        if (auto hello = parse_hello(buf.data(), static_cast<size_t>(n)))
+        {
+            if (same_port && !impl_->hello_ack.empty())
+                impl_->send_to_client(impl_->hello_ack);
+            else if (++impl_->new_hellos >= impl::RESTARTED)
+            {
+                impl_->next_hello = hello;
+                impl_->next_addr = from;
+            }
+        }
     }
     return std::nullopt;
 }
@@ -224,6 +242,21 @@ std::optional<feedback_packet> udp_transport::receive_feedback()
 
 std::optional<hello_packet> udp_transport::wait_for_hello(const std::function<bool()> &keep_waiting)
 {
+    const auto meet = [&](const sockaddr_in &addr)
+    {
+        impl_->client_addr = addr;
+        impl_->has_client = true;
+        impl_->hello_ack.clear();
+        impl_->new_hellos = 0;
+        impl_->next_hello.reset();
+    };
+
+    if (const auto hello = impl_->next_hello)
+    {
+        meet(impl_->next_addr);
+        return hello;
+    }
+
     std::array<uint8_t, impl::MAX_PACKET> buf;
     sockaddr_in from;
     while (keep_waiting())
@@ -236,8 +269,7 @@ std::optional<hello_packet> udp_transport::wait_for_hello(const std::function<bo
         }
         if (auto hello = parse_hello(buf.data(), static_cast<size_t>(n)))
         {
-            impl_->client_addr = from;
-            impl_->has_client = true;
+            meet(from);
             return hello;
         }
     }
@@ -253,6 +285,18 @@ void udp_transport::send_hello_ack(const hello_ack_packet &ack)
 bool udp_transport::has_client() const
 {
     return impl_->has_client;
+}
+
+std::string udp_transport::client_address() const
+{
+    std::array<char, INET_ADDRSTRLEN> text = {};
+    inet_ntop(AF_INET, &impl_->client_addr.sin_addr, text.data(), text.size());
+    return text.data();
+}
+
+bool udp_transport::client_restarted() const
+{
+    return impl_->next_hello.has_value();
 }
 
 } // namespace macflim

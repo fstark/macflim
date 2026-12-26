@@ -89,7 +89,7 @@ A base that works: a session class without threads or sockets, a separate transp
 
 ### Low
 
-- **S11.** The server serves one client, then exits [read].
+- **S11.** The server serves one client at a time: the others wait for their turn.
 - **S12.** `udp_client.cpp:145` uses `iovec` and `recvmsg`, which Windows doesn't have, next to its `_WIN32` code. On Windows, `recvfrom` also reports when the other side closes, and this would throw [read].
 - **S13.** Host names aren't supported, only addresses. `sendto` errors are ignored [read].
 - **S14.** Sections 4 to 7 of STREAMING.md describe the old protocol. Keep what is still useful, and delete the rest.

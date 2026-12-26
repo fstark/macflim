@@ -47,7 +47,7 @@ If nothing happens:
 
 ## 2. Does it play? TeleFlim
 
-On the computer. The server serves one Mac, then ends: start it again each time.
+On the computer. Leave it running: it serves one Mac after the other, and shows the address of each. Ctrl-C stops it.
 
 ```
 ./flimstreamer sweet.flim

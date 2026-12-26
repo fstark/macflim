@@ -287,9 +287,57 @@ TEST_CASE("udp_transport — answers again to a repeated HELLO, and reads the fe
     CHECK(received->last_seq == 5);
     CHECK(client.recv_bytes() == serialize(ack));
 
-    //  It got our answer: another HELLO is from a client that restarted
+    //  It got our answer: another HELLO is late, or from a client that restarted
     client.send_bytes(serialize(hello_packet{}));
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK_FALSE(tp.receive_feedback().has_value());
     CHECK(client.recv_bytes(100).empty());
+    CHECK_FALSE(tp.client_restarted());
+}
+
+TEST_CASE("udp_transport — a client that restarts, and one that waits for its turn")
+{
+    uint16_t port = test_port(8);
+    udp_transport tp(port);
+    test_client client(port);
+    meet(tp, client);
+    tp.send_hello_ack({});
+    CHECK(tp.client_address() == "127.0.0.1");
+
+    const auto receive_all = [&]
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        while (tp.receive_feedback())
+            ;
+    };
+
+    //  Another one on the same computer, while the first one plays
+    test_client other(port);
+    hello_packet hello;
+    hello.width = 640;
+    for (int i = 0; i < 5; ++i)
+    {
+        other.send_bytes(serialize(hello));
+        client.send_bytes(serialize(feedback_packet{}));
+    }
+    receive_all();
+    CHECK_FALSE(tp.client_restarted());
+
+    //  The first one is silent now
+    other.send_bytes(serialize(hello));
+    receive_all();
+    CHECK_FALSE(tp.client_restarted());
+    other.send_bytes(serialize(hello));
+    receive_all();
+    CHECK(tp.client_restarted());
+
+    //  Its HELLO isn't lost, and we now talk to it
+    const auto next = tp.wait_for_hello([] { return false; });
+    REQUIRE(next.has_value());
+    CHECK(next->width == 640);
+    CHECK_FALSE(tp.client_restarted());
+    hello_ack_packet ack;
+    ack.session = 77;
+    tp.send_hello_ack(ack);
+    CHECK(other.recv_bytes() == serialize(ack));
 }

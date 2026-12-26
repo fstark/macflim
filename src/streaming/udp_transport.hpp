@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 
 namespace macflim
@@ -36,12 +37,14 @@ class udp_transport final : public transport
     // --- transport interface ---
 
     void send(std::span<const uint8_t> packet) override;
-    /// Answers again to a client that repeats its HELLO: it didn't get our answer
+    /// Answers again to a client that repeats its HELLO: it didn't get our answer.
+    /// Ignores the other clients: they have to repeat their HELLO until their turn.
     [[nodiscard]] std::optional<feedback_packet> receive_feedback() override;
 
     // --- Server-side handshake ---
 
     /// Wait for a HELLO, and store the client address. Anything else is ignored.
+    /// Can be called again after a session, for the next client.
     /// keep_waiting is asked several times per second. Returns nullopt when it says no.
     [[nodiscard]] std::optional<hello_packet> wait_for_hello(const std::function<bool()> &keep_waiting);
 
@@ -50,6 +53,13 @@ class udp_transport final : public transport
 
     /// True if a client address has been set (either via constructor or wait_for_hello).
     [[nodiscard]] bool has_client() const;
+
+    /// The IP address of the client
+    [[nodiscard]] std::string client_address() const;
+
+    /// The computer of our client says HELLO again, and gives no other news: the session is over.
+    /// wait_for_hello() will return that HELLO at once.
+    [[nodiscard]] bool client_restarted() const;
 
   private:
     struct impl;
