@@ -33,12 +33,12 @@ Then open NetSpeed on the Mac. Type the address of the computer, and Return. The
 
 | Size, packets per second | Lost, emulator | Processor, emulated SE | Processor, emulated Mac II |
 |---|---|---|---|
-| 978, 60 | 0% | 51% | 37% |
-| 1472, 60 | 0% | 53% | 38% |
-| 1472, 75 | 0% | 60% | 41% |
-| 1472, 120 | 0% | 83% | 52% |
+| 978, 60 | 0% | 34% | 17% |
+| 1472, 60 | 0% | 37% | 18% |
+| 1472, 75 | 0% | 47% | 23% |
+| 1472, 120 | 0% | 77% | 37% |
 
-A real card costs more. **On an SE, the first two lines decide:** TeleFlim needs about 30% more for the picture and the sound.
+A real card costs more. **On an SE, the first two lines decide:** TeleFlim needs about 40% more for the picture and the sound.
 
 If nothing happens:
 
@@ -58,18 +58,18 @@ Open TeleFlim on the Mac, type the address, and Return. It plays one minute. Tak
 | Last screen | Emulated SE | Emulated Mac II |
 |---|---|---|
 | Pauses | 0 | 0 |
-| Late images | 118 | 0 |
-| Processor used | 85% | 68% |
-| Longest time between two ticks | 24 ms | 21 ms |
-| Very late | 1 | 0 |
+| Late images | 75 | 0 |
+| Processor used | 75% | 58% |
+| Longest time between two ticks | 20 to 22 ms | 20 ms |
+| Very late | 0 | 0 |
 
 **The longest time between two ticks is the number we want most.** It says whether the network card blocks our interrupts. On an SE, the sound suffers from about 24 ms, and on an SE/30 from about 33 ms.
 
 Listen for: clicks, echoes (the same tick twice), holes. Look for: a picture that stays wrong, or tears.
 
-On an SE/30, also play `se30.flim`: 73% of the emulated Mac II.
+On an SE/30, also play `se30.flim`: 62% of the emulated Mac II.
 
-If the SE can't follow, try fewer bytes: `./flimstreamer --byterate 800 sweet.flim`. The normal value there is 1200. The emulated SE then uses about 75% of its processor instead of 85%.
+If the SE can't follow, try fewer bytes: `./flimstreamer --byterate 800 sweet.flim`. The normal value there is 1200. The emulated SE then uses about 60% of its processor instead of 75%, but the picture is less exact.
 
 ## To note for each Mac
 

@@ -66,13 +66,16 @@ class client_reserve
     }
 
   private:
+    /// A packet stays in memory until its image is drawn and its sound is played
     struct waiting_packet
     {
-        uint32_t tick;
         std::vector<uint8_t> video;
         std::vector<uint8_t> sound;
-        bool end;
+        data_view view; // Into these two
+        bool drawn = false;
     };
+
+    [[nodiscard]] bool may_advance();
 
     uint16_t session_;
     uint32_t delay_;
@@ -80,7 +83,8 @@ class client_reserve
 
     std::map<uint32_t, waiting_packet> waiting_; // By sequence number
     std::vector<uint32_t> received_;             // Sequence numbers received, by their low byte
-    uint32_t next_seq_ = 1;                      // Everything before was played, or is lost
+    uint32_t next_seq_ = 1;                      // Everything before is out of memory, or lost
+    uint32_t draw_seq_ = 1;                      // Everything before was drawn, or is lost
     uint32_t last_seq_ = 0;
     uint32_t last_tick_ = 0; // Latest tick for which we got something
     uint32_t tick_ = 0;

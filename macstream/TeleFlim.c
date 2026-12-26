@@ -28,9 +28,9 @@
 #define kPlusByterate 1200			/* a Plus can't receive much more, with the sound to play */
 #define kSamples 370				/* of sound per tick */
 #define kSoundHeader 6				/* for the sound driver, before them */
+#define kSoundTick (kSoundHeader + kSamples)
+#define kMaxSoundTicks 3			/* the sound of a packet is for its tick and the next ones, this many in all */
 #define kSlots 64					/* packets that we can keep. A power of 2 */
-#define kKept 8						/* of them, for the packets whose sound may still be playing */
-#define kRoom (kSlots - kKept)
 #define kDelay 30					/* ticks in reserve before we start */
 #define kBuffer 65536L				/* for the packets MacTCP received */
 #define kReads 8					/* reads waiting at the same time */
@@ -60,15 +60,16 @@ typedef struct
 	unsigned short session;
 } Hello;
 
-#define kVersion 2
+#define kVersion 3
 
 typedef struct
 {
 	long magic;
 	unsigned short session;
-	unsigned short soundSize;		/* header included. 0 without sound */
+	unsigned char soundTicks;		/* ticks of sound, 0 to 3 */
+	unsigned char soundLead;		/* the first one is for tick + soundLead */
 	unsigned long seq, tick;
-	char data[2];					/* sound, then video. Without any, it is the end */
+	char data[2];					/* sound (kSoundTick for each tick), then video. Without any, it is the end */
 } Packet;
 #define kPacketHeader 16
 
@@ -103,7 +104,10 @@ static Ptr stream;
 static short driver;
 
 	/* The reserve. A packet waits in the slot given by its number */
-typedef struct { Packet *p; short size; short full; } Slot;
+typedef struct { Packet *p; short size; short state; } Slot;
+#define kEmpty 0
+#define kWaiting 1					/* to be drawn */
+#define kDrawn 2					/* its sound isn't over */
 static Slot slots[kSlots];
 static unsigned short session;
 static long delay;
@@ -117,7 +121,8 @@ static long pauses, badVideo, lateImages;
 
 	/* Changed by the main loop, with interrupts off */
 static volatile unsigned long lastSeq, lastTick;	/* the latest that we have */
-static volatile unsigned long nextSeq = 1;	/* everything before was drawn, or is lost */
+static volatile unsigned long nextSeq = 1;	/* everything before is over, or lost */
+static volatile unsigned long drawSeq = 1;	/* everything before was drawn, or is lost */
 static volatile Boolean endKnown;
 static Boolean ended;
 
@@ -461,10 +466,11 @@ static void StopSound()
 
 static void DrawPacket( Packet *p, short size )
 {
-	char *video = p->data + p->soundSize;
+	short soundSize = p->soundTicks * kSoundTick;
+	char *video = p->data + soundSize;
 	short codec;
-	size -= kPacketHeader + p->soundSize;
-	if (size == 0 && p->soundSize == 0) { ended = TRUE; return; }
+	size -= kPacketHeader + soundSize;
+	if (size == 0 && soundSize == 0) { ended = TRUE; return; }
 	if (size < 4) return;
 	codec = video[3];
 	if (codec < 0 || codec >= kCodecCount) { badVideo++; return; }
@@ -478,9 +484,13 @@ static Ptr FindSound( unsigned long when )
 	for (s = nextSeq; s <= lastSeq; s++)
 	{
 		Slot *slot = &slots[(short)s & kSlots-1];
-		if (!slot->full) continue;
-		if (slot->p->tick > when) break;
-		if (slot->p->tick == when && slot->p->soundSize) return slot->p->data + kSoundHeader;
+		register Packet *p;
+		unsigned long i;
+		if (slot->state == kEmpty) continue;
+		p = slot->p;
+		if (p->tick > when) break;
+		i = when - p->tick - p->soundLead;
+		if (i < p->soundTicks) return p->data + (short)i*kSoundTick + kSoundHeader;
 	}
 	return 0L;
 }
@@ -520,8 +530,8 @@ static void PrepareSound()
 static Boolean HasHoles()
 {
 	unsigned long s;
-	for (s = nextSeq; s <= lastSeq; s++)
-		if (!slots[(short)s & kSlots-1].full) return TRUE;
+	for (s = drawSeq; s <= lastSeq; s++)
+		if (slots[(short)s & kSlots-1].state != kWaiting) return TRUE;
 	return FALSE;
 }
 
@@ -536,7 +546,8 @@ static Boolean MayAdvance( unsigned long from )
 	}
 	else if (!playing)
 		playing = quiet > kQuiet
-			|| ((lastTick >= from + delay || lastSeq + 1 - nextSeq >= kRoom || endKnown) && !HasHoles());
+			|| ((lastTick + kMaxSoundTicks - 1 >= from + delay		/* the last ticks may have no packet of their own */
+				|| lastSeq + 1 - nextSeq >= kSlots || endKnown) && !HasHoles());
 	return playing;
 }
 
@@ -631,19 +642,33 @@ static void StopDriver()
 	while ((writes[0].pb.ioParam.ioResult > 0 || writes[1].pb.ioParam.ioResult > 0) && TickCount() - start < 60) ;
 }
 
+	/* From the main loop: gives back the packets that were drawn, once their sound is over */
+static void FreeSlots()
+{
+	unsigned long now = tick;
+	while (nextSeq < drawSeq)
+	{
+		Slot *slot = &slots[(short)nextSeq & kSlots-1];
+		if (slot->state == kDrawn && slot->p->soundTicks
+			&& slot->p->tick + slot->p->soundLead + slot->p->soundTicks > now) return;
+		slot->state = kEmpty;
+		nextSeq++;
+	}
+}
+
 	/* From the main loop: draws one packet of this tick. FALSE if there is none left */
 static Boolean DrawNext()
 {
 	unsigned long s, now = tick;
-	for (s = nextSeq; s <= lastSeq; s++)
+	for (s = drawSeq; s <= lastSeq; s++)
 	{
 		Slot *slot = &slots[(short)s & kSlots-1];
-		if (!slot->full) continue;
+		if (slot->state != kWaiting) continue;
 		if (slot->p->tick > now) return FALSE;
 		if (slot->p->tick < now) lateImages++;
 		DrawPacket( slot->p, slot->size );
-		slot->full = FALSE;
-		nextSeq = s + 1;
+		slot->state = kDrawn;
+		drawSeq = s + 1;
 		return TRUE;
 	}
 	return FALSE;
@@ -691,13 +716,14 @@ static void Keep( Packet *p, short size )
 	short level, kept = FALSE;
 
 	if (p->session != session || size > kPacketSize || p->seq == 0
-		|| (p->soundSize != 0 && p->soundSize != kSoundHeader + kSamples) || size < kPacketHeader + p->soundSize) { refused++; return; }
+		|| p->soundTicks + p->soundLead > kMaxSoundTicks || size < kPacketHeader + p->soundTicks*kSoundTick) { refused++; return; }
 	received++;
 	bytes += size;
 	if (got[(short)p->seq & 255] == p->seq) return;		/* we have it already */
 		/* Too late: the server thinks we never got it. Drawing it would damage the picture */
-	if (p->tick <= tick || p->seq < nextSeq) { late++; return; }
-	if (p->seq - nextSeq >= kRoom) { refused++; return; }
+	if (p->tick <= tick || p->seq < drawSeq) { late++; return; }
+	FreeSlots();
+	if (p->seq - nextSeq >= kSlots) { refused++; return; }
 
 	slot = &slots[(short)p->seq & kSlots-1];
 	BlockMove( (Ptr)p, (Ptr)slot->p, (long)size );
@@ -707,9 +733,9 @@ static void Keep( Packet *p, short size )
 	asm { dc.w 0x40C0				/* move sr,d0 */
 	      move.w d0, level
 	      dc.w 0x007C, 0x0700 }		/* ori #$0700,sr */
-	if (p->tick > tick && p->seq >= nextSeq)
+	if (p->tick > tick)
 	{
-		slot->full = TRUE;
+		slot->state = kWaiting;
 		if (p->seq > lastSeq) lastSeq = p->seq;
 		if (p->tick > lastTick) lastTick = p->tick;
 		if (size == kPacketHeader) endKnown = TRUE;
@@ -732,7 +758,8 @@ static void SendFeedback()
 	feedback.magic = kMagicFeedback;
 	feedback.session = session;
 	feedback.tick = tick;			/* first: what we get from now on is for later ticks */
-	feedback.room = kRoom - (short)(lastSeq + 1 - nextSeq);
+	FreeSlots();
+	feedback.room = kSlots - (short)(lastSeq + 1 - nextSeq);
 	feedback.last = lastSeq;
 	for (i = 0; i < kHistory/8; i++) h[i] = 0;
 	for (i = 0, seq = lastSeq; i < kHistory && seq; i++, seq--)
@@ -761,10 +788,17 @@ static void SendHello()
 	/* Until the flim is over, or a click */
 static void Play()
 {
-	Boolean ready = FALSE;			/* the server answered */
-	long next = 0;					/* when to send again */
+		/* First, a second with nothing to do, in the same loop: this is what a free processor counts */
+	Boolean measuring = TRUE;
+	Boolean ready = TRUE;			/* the server answered */
+	long next;						/* when to send again */
 	short i = 0;					/* reads end in the order they were made */
 	UDPParam *pb;
+
+	next = TickCount();
+	while (TickCount() == next) ;
+	next += 61;
+	idle = 0;
 
 	for (;;)
 	{
@@ -772,6 +806,11 @@ static void Play()
 
 		if (now >= next)
 		{
+			if (measuring)
+			{
+				measuring = ready = FALSE;
+				baseIdle = idle < 60 ? 60 : idle;
+			}
 			if (ready) SendFeedback(); else if (!typing) SendHello();
 			next = now + (ready ? kFeedbackEvery : kHelloEvery);
 		}
@@ -874,25 +913,6 @@ static void Summary()
 	WaitClick();
 }
 
-	/* What the main loop counts in a second when there is nothing to do */
-static void MeasureIdle()
-{
-	long start = TickCount(), next = start + 1000;
-	while (TickCount() == start) ;
-	start = TickCount();
-	for (;;)
-	{
-		long now = TickCount();
-		if (now >= next) SendHello();
-		if (Button()) break;
-		PrepareSound();
-		if (DrawNext()) continue;
-		if (reads[0].ioResult > 0 || returns[0].ioResult > 0) baseIdle++;
-		if (now - start >= 60) break;
-	}
-	if (baseIdle < 60) baseIdle = 60;
-}
-
 main()
 {
 	short i;
@@ -941,7 +961,6 @@ main()
 			stream = callPB.stream;
 			ShowServer();
 			for (i = 0; i < kReads; i++) StartReading( &reads[i] );
-			MeasureIdle();
 			Play();
 			ShowCursor();
 			Summary();

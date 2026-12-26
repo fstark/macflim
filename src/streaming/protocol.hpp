@@ -28,12 +28,15 @@
 ///   DATA (server → client) — 16-byte header + sound + video, 1472 bytes at most:
 ///     0: magic    "FLMD"  (uint32)
 ///     4: session          (uint16)
-///     6: sound_size       (uint16, 376 or 0)
+///     6: sound_ticks      (uint8, 0 to 3: how many ticks of sound)
+///     7: sound_lead       (uint8, the first one is for tick + sound_lead)
 ///     8: seq              (uint32, from 1)
 ///    12: tick             (uint32, from 1: when to play it)
-///    16: sound            (6 bytes of header for the sound driver + 370 samples, or nothing)
+///    16: sound            (for each tick: 6 bytes of header for the sound driver + 370 samples)
 ///     …: video            (codec header + data, straight to the decoder)
 ///     With neither sound nor video, it is the end of the flim.
+///     A packet that has room takes the sound of the next ticks. So a tick may have no packet: the
+///     client knows that it isn't missing when it has a later one. There is one every 3 ticks at least.
 ///
 ///   FEEDBACK (client → server) — 48 bytes, fixed:
 ///     0: magic    "FLMR"  (uint32)
@@ -63,7 +66,7 @@ constexpr uint32_t MAGIC_HELLO_ACK = 0x464C4D41; // "FLMA"
 constexpr uint32_t MAGIC_DATA = 0x464C4D44;      // "FLMD"
 constexpr uint32_t MAGIC_FEEDBACK = 0x464C4D52;  // "FLMR"
 
-constexpr uint16_t PROTOCOL_VERSION = 2;
+constexpr uint16_t PROTOCOL_VERSION = 3;
 
 constexpr size_t MAX_CODECS = 8;
 constexpr size_t HISTORY_BYTES = 32; // 256 bits of packet history
@@ -81,6 +84,11 @@ constexpr size_t MAX_PACKET_SIZE = 1472;
 
 constexpr size_t TICK_SAMPLES = 370;    // Sound for one tick
 constexpr size_t SOUND_HEADER_SIZE = 6; // What the sound driver of the Mac wants before the samples
+constexpr size_t SOUND_BLOCK_SIZE = SOUND_HEADER_SIZE + TICK_SAMPLES;
+
+/// The sound of a packet is for its tick and the next ones, this many in all
+constexpr size_t MAX_SOUND_TICKS = 3;
+
 constexpr size_t MAX_VIDEO_SIZE = MAX_PACKET_SIZE - DATA_HEADER_SIZE;
 
 // --- Packet structs (native types, serialized to big-endian on wire) ---
@@ -119,6 +127,7 @@ struct data_header
     uint16_t session = 0;
     uint32_t seq = 0;
     uint32_t tick = 0;
+    uint8_t sound_lead = 0; // The sound starts that many ticks after `tick`
 };
 
 /// Client feedback (client → server).
@@ -142,7 +151,7 @@ struct feedback_packet
 
 [[nodiscard]] std::vector<uint8_t> serialize(const hello_packet &p);
 [[nodiscard]] std::vector<uint8_t> serialize(const hello_ack_packet &p);
-/// samples: TICK_SAMPLES of them, or none
+/// samples: TICK_SAMPLES for each tick, MAX_SOUND_TICKS ticks at most, or none
 [[nodiscard]] std::vector<uint8_t> serialize(const data_header &hdr, std::span<const uint8_t> samples,
                                              std::span<const uint8_t> video);
 [[nodiscard]] std::vector<uint8_t> serialize(const feedback_packet &p);
@@ -157,12 +166,23 @@ struct feedback_packet
 struct data_view
 {
     data_header header;
-    std::span<const uint8_t> samples; // Without their header. Empty if there is no sound
+    std::span<const uint8_t> sound; // SOUND_BLOCK_SIZE per tick
     std::span<const uint8_t> video;
 
     [[nodiscard]] bool is_end() const
     {
-        return samples.empty() && video.empty();
+        return sound.empty() && video.empty();
+    }
+    [[nodiscard]] size_t sound_ticks() const
+    {
+        return sound.size() / SOUND_BLOCK_SIZE;
+    }
+    /// The samples to play at this tick. Empty if they aren't in this packet
+    [[nodiscard]] std::span<const uint8_t> samples_at(uint32_t tick) const
+    {
+        const uint32_t i = tick - header.tick - header.sound_lead;
+        return i < sound_ticks() ? sound.subspan(i * SOUND_BLOCK_SIZE + SOUND_HEADER_SIZE, TICK_SAMPLES)
+                                 : std::span<const uint8_t>{};
     }
 };
 

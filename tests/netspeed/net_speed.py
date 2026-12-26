@@ -24,7 +24,8 @@ DEFAULT = ["200:60", "500:60", "978:60", "978:120", "978:240", "978:480", "1400:
 
 
 def main():
-    phases = [tuple(int(x) for x in p.split(":")) for p in sys.argv[1:] or DEFAULT]
+    # The first phase has nearly no packets: it tells what a free processor counts
+    phases = [(64, 2)] + [tuple(int(x) for x in p.split(":")) for p in sys.argv[1:] or DEFAULT]
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("", PORT))  # from the emulator, or from a real Mac
     # The Mac says hello every 2 seconds. An emulator that is still running
@@ -69,15 +70,16 @@ def main():
     if not report:
         sys.exit("no report from the Mac")
 
-    base = struct.unpack(">l", report[4:8])[0]
     order = "in order" if struct.unpack(">H", report[2:4])[0] == END else "SOME OUT OF ORDER"
-    print(f"idle loop: {base} per second; packets {order}")
+    counts = [struct.unpack(">8l", report[8 + 32 * i:40 + 32 * i]) for i in range(len(phases))]
+    # What the main loop of the Mac counts per tick
+    free = [idle / max(1, last - first) for _, _, first, last, _, _, idle, _ in counts]
+    print(f"packets {order}")
     print("  size  asked/s  sent  received   lost  KB/s  longest gap  processor used")
-    for i, ((size, rate), (n, took)) in enumerate(zip(phases, sent)):
-        got, size_sum, first, last, gap, _, idle, error = struct.unpack(">8l", report[8 + 32 * i:40 + 32 * i])
-        ticks = max(1, last - first)
-        used = 100 * (1 - idle / (base * ticks / 60)) if base else 0
-        print(f"{size:6} {rate:8} {n:5} {got:9} {100 * (n - got) / n:5.1f}% {size_sum * 60 / ticks / 1024:5.0f}"
+    for (size, rate), (n, took), count, idle in list(zip(phases, sent, counts, free))[1:]:
+        got, size_sum, first, last, gap, _, _, error = count
+        used = 100 * (1 - idle / free[0]) if free[0] else 0
+        print(f"{size:6} {rate:8} {n:5} {got:9} {100 * (n - got) / n:5.1f}% {size_sum * 60 / max(1, last - first) / 1024:5.0f}"
               f" {gap:6} ticks {used:12.0f}%" + (f"  MacTCP error {error}" if error else ""))
 
 

@@ -263,14 +263,14 @@ TEST_CASE("client_reserve: after a pause, waits for the packets that are missing
 {
     client_reserve client(5, 3, 64);
     bitmap screen(W, H);
-    const std::vector<uint8_t> samples(370, 128);
+    const std::vector<uint8_t> sound(SOUND_BLOCK_SIZE, 128);
     auto receive = [&](uint32_t n)
     {
         data_view packet;
         packet.header.session = 5;
         packet.header.seq = n;
         packet.header.tick = n;
-        packet.samples = samples;
+        packet.sound = sound;
         CHECK(client.receive(packet) == client_reserve::arrival::accepted);
     };
 

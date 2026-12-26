@@ -26,6 +26,10 @@ constexpr size_t MAX_SAVED = 2 * MAX_VIDEO_SIZE;
 /// Smallest useful packet
 constexpr size_t MIN_VIDEO = 64;
 
+/// Each packet costs the client a lot, whatever its size. So a packet that isn't needed for the sound
+/// waits until we can draw this much
+constexpr size_t MIN_VIDEO_ALONE = MAX_VIDEO_SIZE / 2;
+
 /// A packet is lost if the client has another one, sent that many ticks later. We send it again.
 /// Packets can arrive in another order, but not that much
 constexpr double LATER = 3;
@@ -154,56 +158,97 @@ void streaming_session::send_again(double now)
     }
 }
 
-std::span<const uint8_t> streaming_session::tick_sound() const
+bool streaming_session::read_until(uint32_t tick)
 {
-    const size_t offset = (next_tick_ - image_start_) * TICK_SAMPLES;
-    if (image_->sound.size() < offset + TICK_SAMPLES)
-        return {};
-    return std::span(image_->sound).subspan(offset, TICK_SAMPLES);
+    while (!source_ended_ && read_until_ <= tick)
+    {
+        auto image = source_();
+        if (!image)
+        {
+            source_ended_ = true;
+            break;
+        }
+        const auto end = read_until_ + static_cast<uint32_t>(std::max<size_t>(image->ticks, 1));
+        images_.push_back({std::move(*image), read_until_, end});
+        read_until_ = end;
+    }
+    return tick < read_until_;
 }
 
-void streaming_session::send(uint32_t tick, std::span<const uint8_t> samples, std::vector<uint8_t> video, double now)
+std::span<const uint8_t> streaming_session::sound_at(uint32_t tick)
 {
-    auto packet = serialize({.session = config_.session, .seq = tracker_.next_seq(), .tick = tick}, samples, video);
+    if (!read_until(tick))
+        return {};
+    const auto image = std::ranges::find_if(images_, [&](const auto &i) { return tick < i.end; });
+    const std::span<const uint8_t> sound = image->content.sound;
+    const size_t offset = (tick - image->start) * TICK_SAMPLES;
+    return sound.size() < offset + TICK_SAMPLES ? std::span<const uint8_t>{} : sound.subspan(offset, TICK_SAMPLES);
+}
+
+void streaming_session::send(uint32_t tick, std::vector<uint8_t> video, double now)
+{
+    //  The room that the video leaves is for the sound of this tick, and of the next ones
+    data_header header{.session = config_.session, .seq = tracker_.next_seq(), .tick = tick};
+    std::vector<uint8_t> samples;
+    size_t size = DATA_HEADER_SIZE + video.size();
+    next_sound_ = std::max(next_sound_, tick);
+    while (next_sound_ < tick + MAX_SOUND_TICKS && size + SOUND_BLOCK_SIZE <= MAX_PACKET_SIZE)
+    {
+        const auto sound = sound_at(next_sound_);
+        if (sound.empty() && !samples.empty())
+            break;
+        if (samples.empty())
+            header.sound_lead = static_cast<uint8_t>(sound.empty() ? 0 : next_sound_ - tick);
+        samples.insert(samples.end(), sound.begin(), sound.end());
+        size += sound.empty() ? 0 : SOUND_BLOCK_SIZE;
+        ++next_sound_;
+    }
+
+    auto packet = serialize(header, samples, video);
     assert(packet.size() <= MAX_PACKET_SIZE);
     transport_->send(packet);
     send_now_ -= static_cast<double>(packet.size());
     stats_.bytes_sent += packet.size();
     tracker_.record_sent(tick, std::move(video), std::move(packet), now);
+    last_packet_ = tick;
 }
 
 void streaming_session::send_tick(double now)
 {
-    if (next_tick_ == image_end_)
+    if (!read_until(next_tick_))
     {
-        image_ = source_();
-        if (!image_)
-        {
-            end_tick_ = next_tick_;
-            send(end_tick_, {}, {}, now);
-            ++next_tick_;
-            return;
-        }
-        const auto ticks = std::max<size_t>(image_->ticks, 1);
-        image_start_ = image_end_;
-        image_end_ += static_cast<uint32_t>(ticks);
+        end_tick_ = next_tick_++;
+        next_sound_ = end_tick_ + MAX_SOUND_TICKS; // The end has no sound
+        send(end_tick_, {}, now);
+        return;
+    }
+    while (images_.front().end <= next_tick_)
+        images_.pop_front();
+    const auto &[content, start, end] = images_.front();
+    if (start == next_tick_)
+    {
         //  The longer the image stays, the more bytes the client has time to receive. The sound comes first
+        const size_t ticks = end - start;
         const size_t bytes = rate_ctrl_.budget_for_next_frame() * ticks;
-        const size_t sound = image_->sound.empty() ? 0 : (SOUND_HEADER_SIZE + TICK_SAMPLES) * ticks;
+        const size_t sound = content.sound.empty() ? 0 : SOUND_BLOCK_SIZE * ticks;
         image_bytes_ = std::min(image_bytes_, MAX_SAVED) + (bytes > sound ? bytes - sound : 0);
     }
 
-    //  Each tick has a packet, so that the client knows how far we are
     for (size_t i = 0; i < MAX_PACKETS_PER_TICK; ++i)
     {
-        if (i > 0 && (image_bytes_ < MIN_VIDEO || !has_room() || tracker_.expected_screen() == image_->image))
+        const bool needs_sound = next_sound_ <= next_tick_ && !sound_at(next_tick_).empty();
+        const bool needs_video =
+            image_bytes_ >= (needs_sound ? MIN_VIDEO : MIN_VIDEO_ALONE) && tracker_.expected_screen() != content.image;
+        //  The client has to know how far we are
+        const bool overdue = next_tick_ - last_packet_ >= MAX_SOUND_TICKS;
+        if ((!needs_sound && !needs_video && !overdue) || (i > 0 && !has_room()))
             break;
-        const auto samples = i == 0 ? tick_sound() : std::span<const uint8_t>{};
-        const size_t max_video = MAX_VIDEO_SIZE - (samples.empty() ? 0 : SOUND_HEADER_SIZE + TICK_SAMPLES);
+
+        const size_t max_video = MAX_VIDEO_SIZE - (needs_sound ? SOUND_BLOCK_SIZE : 0);
         const auto encode = [&](size_t budget)
         {
             bitmap screen = tracker_.expected_screen(); // encode_frame updates it
-            return encode_frame(screen, image_->image, codecs_, budget).get_video_encoded_data();
+            return encode_frame(screen, content.image, codecs_, budget).get_video_encoded_data();
         };
         size_t budget = std::clamp(image_bytes_, MIN_VIDEO, max_video) - CODEC_HEADER;
         auto video = encode(budget);
@@ -214,7 +259,7 @@ void streaming_session::send_tick(double now)
             video = encode(budget);
         }
         image_bytes_ -= std::min(image_bytes_, video.size());
-        send(next_tick_, samples, std::move(video), now);
+        send(next_tick_, std::move(video), now);
     }
     ++next_tick_;
 }

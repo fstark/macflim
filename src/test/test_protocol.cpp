@@ -88,10 +88,30 @@ TEST_CASE("protocol: data round-trip, with and without sound")
             CHECK(parsed->header.session == 7);
             CHECK(parsed->header.seq == 42);
             CHECK(parsed->header.tick == 1000);
-            CHECK(std::ranges::equal(parsed->samples, sound ? samples : std::vector<uint8_t>()));
+            CHECK(parsed->sound_ticks() == (sound ? 1 : 0));
+            CHECK(
+                std::ranges::equal(parsed->samples_at(parsed->header.tick), sound ? samples : std::vector<uint8_t>()));
             CHECK(std::ranges::equal(parsed->video, picture ? video : std::vector<uint8_t>()));
             CHECK(parsed->is_end() == (!sound && !picture));
         }
+}
+
+TEST_CASE("protocol: data round-trip, with the sound of several ticks")
+{
+    std::vector<uint8_t> samples(2 * TICK_SAMPLES, 1);
+    std::fill(samples.begin() + TICK_SAMPLES, samples.end(), uint8_t{2});
+    const std::vector<uint8_t> video = {0xAA, 0xBB};
+    const auto wire = serialize({.session = 7, .seq = 42, .tick = 1000, .sound_lead = 1}, samples, video);
+    CHECK(wire.size() == DATA_HEADER_SIZE + 2 * SOUND_BLOCK_SIZE + 2);
+
+    const auto parsed = parse_data(wire.data(), wire.size());
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->sound_ticks() == 2);
+    CHECK(parsed->samples_at(1000).empty());
+    CHECK(std::ranges::equal(parsed->samples_at(1001), std::vector<uint8_t>(TICK_SAMPLES, 1)));
+    CHECK(std::ranges::equal(parsed->samples_at(1002), std::vector<uint8_t>(TICK_SAMPLES, 2)));
+    CHECK(parsed->samples_at(1003).empty());
+    CHECK(std::ranges::equal(parsed->video, video));
 }
 
 TEST_CASE("protocol: feedback round-trip")
@@ -157,7 +177,7 @@ TEST_CASE("protocol: hello wire format — big-endian, 68K-aligned")
 
     //  Version at offset 4 (uint16 big-endian)
     CHECK(w[4] == 0x00);
-    CHECK(w[5] == 0x02);
+    CHECK(w[5] == PROTOCOL_VERSION);
 
     //  Width 512 at offset 6
     CHECK(w[6] == 0x02);
@@ -197,7 +217,7 @@ TEST_CASE("protocol: data wire format — big-endian, 68K-aligned")
 
     const std::vector<uint8_t> start = {'F',  'L',  'M',  'D',         //
                                         0x01, 0x02,                    // session
-                                        0x01, 0x78,                    // 376 bytes of sound
+                                        0x01, 0x00,                    // one tick of sound, for this tick
                                         0x00, 0x00, 0x01, 0x00,        // seq
                                         0x00, 0x01, 0x02, 0x03,        // tick
                                         0x00, 0x00,                    // ffMode
@@ -276,7 +296,14 @@ TEST_CASE("protocol: parse rejects values that make no sense")
     wire = serialize(data_header{.session = 1, .seq = 1, .tick = 1}, std::vector<uint8_t>(TICK_SAMPLES), {});
     CHECK(parse_data(wire.data(), wire.size()).has_value());
     CHECK_FALSE(parse_data(wire.data(), wire.size() - 1).has_value());
-    wire[7] = 100;
+    //  For a tick that is too far
+    wire[7] = MAX_SOUND_TICKS;
+    CHECK_FALSE(parse_data(wire.data(), wire.size()).has_value());
+    //  Too many ticks
+    wire = std::vector<uint8_t>(MAX_PACKET_SIZE);
+    std::ranges::copy(serialize(data_header{.session = 1, .seq = 1, .tick = 1}, {}, {}), wire.begin());
+    CHECK(parse_data(wire.data(), wire.size()).has_value());
+    wire[6] = MAX_SOUND_TICKS + 1;
     CHECK_FALSE(parse_data(wire.data(), wire.size()).has_value());
 }
 

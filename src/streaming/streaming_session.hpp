@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <vector>
 
@@ -73,9 +74,11 @@ class streaming_session
     void process_pending_feedback(double now);
     void send_again(double now);
     void send_tick(double now);
-    void send(uint32_t tick, std::span<const uint8_t> samples, std::vector<uint8_t> video, double now);
-    /// The sound of next_tick_. Empty if there is none
-    [[nodiscard]] std::span<const uint8_t> tick_sound() const;
+    void send(uint32_t tick, std::vector<uint8_t> video, double now);
+    /// Reads the images up to the one of this tick. False if the flim ends before
+    bool read_until(uint32_t tick);
+    /// The samples of a tick. Empty if there are none
+    [[nodiscard]] std::span<const uint8_t> sound_at(uint32_t tick);
 
     /// The tick that the client is playing now, as far as we know
     [[nodiscard]] double client_tick(double now) const;
@@ -90,13 +93,23 @@ class streaming_session
     client_state_tracker tracker_;
     adaptive_rate_controller rate_ctrl_;
 
-    //  The image to show, from tick next_tick_ to image_end_ (excluded)
-    std::optional<timed_image> image_;
+    /// An image of the flim, and when it shows
+    struct placed_image
+    {
+        timed_image content;
+        uint32_t start;
+        uint32_t end; // Excluded
+    };
+
+    //  The image of next_tick_, then those that we read to send their sound early
+    std::deque<placed_image> images_;
+    bool source_ended_ = false;
+    uint32_t read_until_ = 1; // First tick that we haven't read
     uint32_t next_tick_ = 1;
-    uint32_t image_start_ = 1;
-    uint32_t image_end_ = 1;
-    size_t image_bytes_ = 0; // of video that we can still send for it
-    uint32_t end_tick_ = 0;  // 0 until we sent the end
+    uint32_t next_sound_ = 1;  // First tick whose sound wasn't sent
+    uint32_t last_packet_ = 0; // Tick of the last packet
+    size_t image_bytes_ = 0;   // of video that we can still send for it
+    uint32_t end_tick_ = 0;    // 0 until we sent the end
 
     //  What the client said last
     feedback_packet feedback_;

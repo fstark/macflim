@@ -83,19 +83,22 @@ std::vector<uint8_t> serialize(const hello_ack_packet &p)
 
 std::vector<uint8_t> serialize(const data_header &hdr, std::span<const uint8_t> samples, std::span<const uint8_t> video)
 {
-    assert(samples.empty() || samples.size() == TICK_SAMPLES);
+    const size_t sound_ticks = samples.size() / TICK_SAMPLES;
+    assert(samples.size() % TICK_SAMPLES == 0 && sound_ticks + hdr.sound_lead <= MAX_SOUND_TICKS);
     std::vector<uint8_t> buf;
-    buf.reserve(DATA_HEADER_SIZE + SOUND_HEADER_SIZE + samples.size() + video.size());
+    buf.reserve(DATA_HEADER_SIZE + sound_ticks * SOUND_BLOCK_SIZE + video.size());
     push_u32(buf, MAGIC_DATA);
     push_u16(buf, hdr.session);
-    push_u16(buf, static_cast<uint16_t>(samples.empty() ? 0 : SOUND_HEADER_SIZE + samples.size()));
+    buf.push_back(static_cast<uint8_t>(sound_ticks));
+    buf.push_back(hdr.sound_lead);
     push_u32(buf, hdr.seq);
     push_u32(buf, hdr.tick);
-    if (!samples.empty())
+    for (size_t i = 0; i < sound_ticks; ++i)
     {
+        const auto tick = samples.subspan(i * TICK_SAMPLES, TICK_SAMPLES);
         push_u16(buf, 0);       // ffMode
         push_u32(buf, 0x10000); // rate: 1.0
-        buf.insert(buf.end(), samples.begin(), samples.end());
+        buf.insert(buf.end(), tick.begin(), tick.end());
     }
     buf.insert(buf.end(), video.begin(), video.end());
     return buf;
@@ -165,17 +168,16 @@ std::optional<data_view> parse_data(const uint8_t *data, size_t len)
 
     data_view view;
     view.header.session = read2(p);
-    const size_t sound_size = read2(p);
+    const size_t sound_ticks = *p++;
+    view.header.sound_lead = *p++;
     view.header.seq = read4(p);
     view.header.tick = read4(p);
 
     std::span<const uint8_t> rest(data + DATA_HEADER_SIZE, len - DATA_HEADER_SIZE);
-    if (sound_size != 0)
-    {
-        if (sound_size != SOUND_HEADER_SIZE + TICK_SAMPLES || rest.size() < sound_size)
-            return std::nullopt;
-        view.samples = rest.subspan(SOUND_HEADER_SIZE, TICK_SAMPLES);
-    }
+    const size_t sound_size = sound_ticks * SOUND_BLOCK_SIZE;
+    if (sound_ticks + view.header.sound_lead > MAX_SOUND_TICKS || rest.size() < sound_size)
+        return std::nullopt;
+    view.sound = rest.first(sound_size);
     view.video = rest.subspan(sound_size);
     return view;
 }

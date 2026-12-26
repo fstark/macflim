@@ -150,29 +150,85 @@ TEST_CASE("streaming_session — each tick has its sound, and quiet images leave
     for (int now = 0; now < 60; ++now)
         (void)session.step(now);
 
-    std::vector<size_t> packets(31);
+    std::vector<size_t> packets(34), sounds(34);
     size_t bytes = 0;
     for (const auto &packet : link->sent)
     {
         CHECK(packet.size() <= MAX_PACKET_SIZE);
         const auto view = parse_data(packet.data(), packet.size());
         REQUIRE(view.has_value());
-        REQUIRE(view->header.tick <= 30);
+        const auto tick = view->header.tick;
+        REQUIRE(tick <= 30);
         bytes += packet.size() - DATA_HEADER_SIZE;
-        //  Only the first packet of a tick has its sound
-        if (packets[view->header.tick]++ == 0)
-        {
-            REQUIRE(view->samples.size() == TICK_SAMPLES);
-            CHECK(view->samples[0] == view->header.tick);
-            CHECK(view->samples[TICK_SAMPLES - 1] == view->header.tick);
-        }
-        else
-            CHECK(view->samples.empty());
+        ++packets[tick];
+        for (uint32_t t = tick; t < tick + MAX_SOUND_TICKS; ++t)
+            if (const auto samples = view->samples_at(t); !samples.empty())
+            {
+                ++sounds[t];
+                CHECK(samples.size() == TICK_SAMPLES);
+                CHECK(samples.front() == t);
+                CHECK(samples.back() == t);
+            }
     }
-    CHECK(packets[10] == 1);
+    //  Each sound once, and never after its tick
+    for (size_t t = 1; t <= 30; ++t)
+        CHECK(sounds[t] == 1);
+    //  Nothing to draw: one packet has the sound of three ticks
+    for (size_t t = 1; t <= 10; ++t)
+        CHECK(packets[t] == (t % 3 == 1 ? 1 : 0));
     CHECK(packets[11] > 1);
-    CHECK(packets[30] == 1);
-    CHECK(bytes <= 30 * 1456);
+    CHECK(bytes <= 32 * 1456);
+}
+
+TEST_CASE("streaming_session — a small byte rate makes fewer packets, not smaller ones")
+{
+    auto tp = std::make_unique<loopback_transport>();
+    auto *link = tp.get();
+    frame_source source = [n = 0]() mutable -> std::optional<timed_image>
+    {
+        bitmap image(W, H);
+        image.randomize(++n);
+        return timed_image{image, 1, std::vector<uint8_t>(TICK_SAMPLES, 1)};
+    };
+    streaming_session session(source, {make_codec("z32", W, H)}, {.max_byterate = 800, .delay = 30, .session = 9},
+                              std::move(tp), W, H);
+    feedback_packet fb;
+    fb.session = 9;
+    fb.room = 200;
+    link->feedbacks.push_back(fb);
+    for (int now = 0; now < 60; ++now)
+        (void)session.step(now);
+
+    CHECK(session.stats().ticks_sent >= 30);
+    CHECK(link->sent.size() <= 18);
+    size_t ticks = 0;
+    for (const auto &packet : link->sent)
+        ticks += parse_data(packet.data(), packet.size())->sound_ticks();
+    CHECK(ticks >= 30);
+}
+
+TEST_CASE("streaming_session — without sound and with nothing to draw, a packet every 3 ticks")
+{
+    auto tp = std::make_unique<loopback_transport>();
+    auto *link = tp.get();
+    bitmap black(W, H);
+    black.fill(0xFF);
+    frame_source source = [&, n = 0]() mutable -> std::optional<timed_image>
+    { return n++ < 20 ? std::optional(timed_image{black, 1}) : std::nullopt; };
+    streaming_session session(source, {make_codec("z32", W, H)}, {.max_byterate = 1456, .delay = 30, .session = 9},
+                              std::move(tp), W, H);
+    feedback_packet fb;
+    fb.session = 9;
+    fb.room = 200;
+    link->feedbacks.push_back(fb);
+    for (int now = 0; now < 60; ++now)
+        (void)session.step(now);
+
+    std::vector<uint32_t> ticks;
+    for (const auto &packet : link->sent)
+        ticks.push_back(parse_data(packet.data(), packet.size())->header.tick);
+    CHECK(ticks == std::vector<uint32_t>{3, 6, 9, 12, 15, 18, 21});
+    CHECK(parse_data(link->sent.back().data(), link->sent.back().size())->is_end());
 }
 
 TEST_CASE("streaming_session — a lost packet is sent again at once, but a slow client doesn't get more")
@@ -226,7 +282,7 @@ TEST_CASE("streaming_session — a packet is never too big, even when the codec 
     link->feedbacks.push_back(fb);
     for (int now = 0; now < 40; ++now)
         (void)session.step(now);
-    CHECK(link->sent.size() >= 31);
+    CHECK(link->sent.size() >= 11);
     for (const auto &packet : link->sent)
         CHECK(packet.size() <= MAX_PACKET_SIZE);
     //  And it was a full packet
@@ -269,7 +325,7 @@ TEST_CASE("streaming_session — images last as long as the source says, with by
     CHECK(last.header.tick == 31);
     CHECK(last.is_end());
 
-    //  Bytes for each image, and where they are. Every tick has a packet
+    //  Bytes for each image, and where they are. Never more than 2 ticks without a packet
     size_t bytes[3] = {}, first[3] = {};
     std::vector<int> packets(32);
     for (size_t i = 0; i + 1 < t.link->sent.size(); ++i)
@@ -280,8 +336,8 @@ TEST_CASE("streaming_session — images last as long as the source says, with by
         if (p.header.tick % 10 == 1)
             first[(p.header.tick - 1) / 10] += p.video.size();
     }
-    for (int tick = 1; tick <= 30; ++tick)
-        CHECK(packets[tick] >= 1);
+    for (int tick = 1; tick <= 28; ++tick)
+        CHECK(packets[tick] + packets[tick + 1] + packets[tick + 2] >= 1);
     for (int i = 0; i < 3; ++i)
     {
         CHECK(bytes[i] > 2500); // 75% of 400 bytes for 10 ticks

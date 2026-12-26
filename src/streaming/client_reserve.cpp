@@ -28,15 +28,16 @@ client_reserve::arrival client_reserve::receive(const data_view &packet)
         return arrival::refused;
     if (received_[seq % HISTORY_BITS] == seq)
         return arrival::duplicate;
-    if (packet.header.tick <= tick_ || seq < next_seq_)
+    if (packet.header.tick <= tick_ || seq < draw_seq_)
         return arrival::late;
     if (seq - next_seq_ >= capacity_)
         return arrival::refused;
 
-    waiting_[seq] = {packet.header.tick,
-                     {packet.video.begin(), packet.video.end()},
-                     {packet.samples.begin(), packet.samples.end()},
-                     packet.is_end()};
+    auto &kept = waiting_[seq];
+    kept.video.assign(packet.video.begin(), packet.video.end());
+    kept.sound.assign(packet.sound.begin(), packet.sound.end());
+    kept.view = {packet.header, kept.sound, kept.video};
+
     received_[seq % HISTORY_BITS] = seq;
     last_seq_ = std::max(last_seq_, seq);
     last_tick_ = std::max(last_tick_, packet.header.tick);
@@ -45,41 +46,52 @@ client_reserve::arrival client_reserve::receive(const data_view &packet)
     return arrival::accepted;
 }
 
+bool client_reserve::may_advance()
+{
+    ++quiet_;
+    if (last_tick_ <= tick_)
+    {
+        //  Pause, until the reserve is full again
+        pauses_ += playing_;
+        playing_ = false;
+    }
+    else if (!playing_)
+    {
+        //  The last ticks before the delay may have no packet of their own
+        const bool full = last_tick_ + MAX_SOUND_TICKS - 1 >= tick_ + delay_ || last_seq_ + 1 - next_seq_ >= capacity_;
+        //  After a cut, new packets may come before the lost ones are sent again
+        const auto undrawn = std::ranges::count_if(waiting_, [](const auto &w) { return !w.second.drawn; });
+        const bool holes = static_cast<uint32_t>(undrawn) != last_seq_ + 1 - draw_seq_;
+        playing_ = ((full || end_known_) && !holes) || quiet_ > QUIET_TICKS;
+    }
+    return playing_;
+}
+
 bool client_reserve::play_tick(bitmap &screen)
 {
     sound_.clear();
-    if (ended_)
+    if (ended_ || !may_advance())
         return false;
-
-    ++quiet_;
-    if (!playing_)
-    {
-        const bool full = ticks_in_reserve() >= delay_ || last_seq_ + 1 - next_seq_ >= capacity_;
-        //  After a cut, new packets may come before the lost ones are sent again
-        const bool holes = waiting_.size() != last_seq_ + 1 - next_seq_;
-        if (waiting_.empty() || !(((full || end_known_) && !holes) || quiet_ > QUIET_TICKS))
-            return false;
-        playing_ = true;
-    }
-    if (waiting_.empty())
-    {
-        //  Pause, until the reserve is full again
-        playing_ = false;
-        ++pauses_;
-        return false;
-    }
 
     ++tick_;
-    while (!waiting_.empty() && waiting_.begin()->second.tick <= tick_)
+    for (auto it = waiting_.begin(); it != waiting_.end() && it->second.view.header.tick <= tick_;)
     {
-        auto &[seq, packet] = *waiting_.begin();
-        if (packet.tick == tick_ && !packet.sound.empty())
-            sound_ = std::move(packet.sound);
-        apply_delta(screen, packet.video);
-        ended_ |= packet.end;
-        next_seq_ = seq + 1;
-        waiting_.erase(waiting_.begin());
+        auto &[seq, packet] = *it;
+        const auto &view = packet.view;
+        if (!packet.drawn)
+        {
+            apply_delta(screen, packet.video);
+            ended_ |= view.is_end();
+            packet.drawn = true;
+            draw_seq_ = seq + 1;
+        }
+        if (const auto samples = view.samples_at(tick_); !samples.empty())
+            sound_.assign(samples.begin(), samples.end());
+        //  As on the Mac, the sound that plays stays in memory
+        const bool done = view.sound.empty() || view.header.tick + view.header.sound_lead + view.sound_ticks() <= tick_;
+        it = done ? waiting_.erase(it) : std::next(it);
     }
+    next_seq_ = waiting_.empty() ? draw_seq_ : std::min(draw_seq_, waiting_.begin()->first);
     return true;
 }
 
