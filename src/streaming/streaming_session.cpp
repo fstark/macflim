@@ -11,8 +11,11 @@ namespace macflim
 namespace
 {
 
-/// We fill the reserve at most this many times faster than the flim plays
+/// We fill the reserve at most this many times faster than the flim plays...
 constexpr double FILL_SPEED = 2;
+
+/// ...and with that many bytes more per tick: a Mac that can follow a large flim can't take twice as much
+constexpr double MAX_FILL = MAX_PACKET_SIZE;
 
 /// Most packets that play at the same tick: the client has to draw them all at once
 constexpr size_t MAX_PACKETS_PER_TICK = 4;
@@ -89,7 +92,8 @@ streaming_session::state streaming_session::step(double now)
     if (now - feedback_at_ > CLIENT_GONE)
         return state::client_gone;
 
-    const double rate = FILL_SPEED * static_cast<double>(rate_ctrl_.current_byterate());
+    const auto byterate = static_cast<double>(rate_ctrl_.current_byterate());
+    const double rate = std::min(FILL_SPEED * byterate, byterate + MAX_FILL);
     send_now_ = std::min(send_now_ + (now - last_step_) * rate, 3 * rate);
     last_step_ = now;
 

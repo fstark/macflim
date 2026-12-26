@@ -27,13 +27,13 @@
 #define kPort 5004
 
 #define kPacketSize 1472			/* the largest one */
-#define kByterate 1456				/* sound and video, per tick, on average: fills a packet */
+#define kByterate 2000				/* sound and video, per tick, on average. A Mac II can do 2500, but a real network card costs more */
 #define kPlusByterate 1200			/* a Plus can't receive much more, with the sound to play */
 #define kSamples 370				/* of sound per tick */
 #define kSoundHeader 6				/* for the sound driver, before them */
 #define kSoundTick (kSoundHeader + kSamples)
 #define kMaxSoundTicks 3			/* the sound of a packet is for its tick and the next ones, this many in all */
-#define kSlots 64					/* packets that we can keep. A power of 2 */
+#define kSlots 128					/* packets that we can keep. A power of 2 */
 #define kDelay 30					/* ticks in reserve before we start */
 #define kBuffer 65536L				/* for the packets MacTCP received */
 #define kReads 8					/* reads waiting at the same time */

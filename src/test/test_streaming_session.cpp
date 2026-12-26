@@ -304,6 +304,25 @@ TEST_CASE("streaming_session — doesn't flood the client")
     }
 }
 
+TEST_CASE(
+    "streaming_session — with a large byte rate, fills the reserve with one more packet per tick, not twice as fast")
+{
+    constexpr size_t rate = 4000;
+    test_session t(100, 1, {.max_byterate = rate, .delay = 100, .session = 9});
+    t.session->step(0);
+    feedback_packet fb;
+    fb.session = 9;
+    fb.room = 200;
+    t.link->feedbacks.push_back(fb);
+    t.session->step(1);
+    const auto before = t.session->stats().bytes_sent;
+    for (int now = 2; now <= 11; ++now)
+        t.session->step(now);
+    const auto per_tick = (t.session->stats().bytes_sent - before) / 10;
+    CHECK(per_tick <= rate + MAX_PACKET_SIZE);
+    CHECK(per_tick > rate * 3 / 4); // It starts at 75% of the byte rate, plus what fills the reserve
+}
+
 TEST_CASE("streaming_session — never sends more than the client has room for")
 {
     test_session t(1000, 1);

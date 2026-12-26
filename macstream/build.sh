@@ -30,4 +30,4 @@ if project.count(name) != 1:
 (src / f"1 - {program}.π.bin").write_bytes(project.replace(name, program.encode() + b".c"))
 EOF
 
-MACSRC="$SRC" APP="$NAME" MIN_SIZE_K="${MIN_SIZE_K:-300}" BUILD_TIMEOUT="${BUILD_TIMEOUT:-60}" release/build-maxivmac.sh
+MACSRC="$SRC" APP="$NAME" MIN_SIZE_K="${MIN_SIZE_K:-600}" BUILD_TIMEOUT="${BUILD_TIMEOUT:-60}" release/build-maxivmac.sh

@@ -67,7 +67,7 @@ Open TeleFlim on the Mac, type the address, and Return. It plays one minute. Tak
 
 Listen for: clicks, echoes (the same tick twice), holes. Look for: a picture that stays wrong, or tears.
 
-On an SE/30, also play `se30.flim`: 62% of the emulated Mac II.
+On an SE/30, also play `se30.flim`. The emulated Mac II uses 73% of its processor. The picture is better with more bytes per tick, so try how far the SE/30 can go: `./flimstreamer --byterate 2500 se30.flim`, then 3000. The normal value there is 2000. The highest one without pauses, and with few late images, is worth noting.
 
 If the SE can't follow, try fewer bytes: `./flimstreamer --byterate 800 sweet.flim`. The normal value there is 1200. The emulated SE then uses about 60% of its processor instead of 75%, but the picture is less exact.
 

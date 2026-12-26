@@ -78,7 +78,7 @@ With these 6 bytes before each tick, the sound driver can play straight from the
 
 So a tick may have no packet. The Mac knows that nothing is missing when it has a later one, and there is one at least every 3 ticks. A packet with neither sound nor picture is the end of the flim.
 
-A tick can have several packets. Each one can be drawn alone, so losing one only loses a part of the picture. **This is also how `se30` flims will work**: an image too big for one packet is sent as several.
+A tick can have several packets. Each one can be drawn alone, so losing one only loses a part of the picture. This is how `se30` flims work: an image too big for one packet is sent as several.
 
 With the sound of one tick, a packet has 1080 bytes left for the picture, against 1456 without. What a quiet image doesn't use is left to the next ones, so an image that needs more gets a second packet. The byte rate counts both the sound and the picture.
 
@@ -121,7 +121,7 @@ The `invert` codec isn't used: losing one such packet would leave the whole scre
 
 **On a Plus**, the hardware reads the 370 samples of a tick one by one, from the start of each screen. A network interrupt often delays ours by 1 ms or more, and the start of the sound was then the one of the tick before: 975 ticks of 3600. So the main loop writes the start of the next tick in advance, once the hardware has read that part of the buffer. The interrupt only writes the rest, and can be 4 to 8 ms late.
 
-**On a Mac II**, the sound driver plays the samples in place, from the packet, and calls us when it is done. It always has two ticks: one that plays, and the next one. So we can be late by a whole tick without harm. The driver is the clock there, not the screen. In the emulator, the 3600 ticks of a minute are exact, for about 58% of the processor (62% with an `se30` flim).
+**On a Mac II**, the sound driver plays the samples in place, from the packet, and calls us when it is done. It always has two ticks: one that plays, and the next one. So we can be late by a whole tick without harm. The driver is the clock there, not the screen. In the emulator, the 3600 ticks of a minute are exact, for about 58% of the processor.
 
 This suits Sound Manager 2, as on an SE/30 with System 7.0.1.
 
@@ -151,6 +151,18 @@ It also answers the question of giving time to the system. While playing, nobody
 
 **Cost**, in the emulator, for one minute of a `plus` flim with sound: about 75% of the processor of an SE or a Plus, and 58% of a Mac II, for 50 packets and 55 KB per second. The number of packets counts more than their size: 20 packets less per second, with the same data, save 7% of an SE. The Plus and the SE ask for 1200 bytes per tick: with 1456, and a packet for each tick, a Plus couldn't follow the busiest seconds (98 packets, 85 KB).
 
+**`se30` flims** change much more than `plus` ones, so the picture depends on the byte rate. For one minute of Sweet Dreams:
+
+| Bytes per tick | Wrong pixels | Processor of the emulated Mac II |
+|---|---|---|
+| 1456 | 6.9% | 62% (10 seconds) |
+| **2000** | 4.8% | 73% (10 seconds) |
+| 2500 | 3.6% | 85% |
+| 3000 | 2.8% | 87% (10 quieter seconds) |
+| 6000, as in the flim | 1.2% | too much |
+
+A Mac II asks for 2000, to leave some time for a real network card. `flimstreamer --byterate` changes that, up or down. Asked for 4000, the emulated Mac II pauses once, then the byte rate adapts. The server fills the reserve with at most one more packet per tick: twice the normal speed was too much at the start.
+
 The first versions of TeleFlim and NetSpeed showed too much, by up to 24% on an SE without any packet: they counted the free time in a loop that was shorter than the real one. The table above is from that time: only compare its lines with each other.
 
 ## Steps
@@ -160,7 +172,7 @@ The first versions of TeleFlim and NetSpeed showed too much, by up to 24% on an 
 | 1 | **Done.** New packets, the reserve, drawing at each tick | The same flim, steadier |
 | 2 | **Done.** Sound, on the Plus and the Mac II | A music video |
 | 3 | **Done.** Sending again, 3 or 4 times in half a second, without lowering the byte rate when the losses are repaired | Hold a key to lose packets: nothing happens |
-| 4 | Several packets per tick: works for images that last several ticks. Allow more than one packet per tick on average | Better `se30` flims |
+| 4 | **Done.** More than one packet per tick on average: a Mac II asks for 2000 bytes per tick, instead of 1456 | Better `se30` flims |
 | 5 | **Done.** Fewer packets: the sound of several ticks in one. It saves 7% of an SE | Nothing, but real Macs need it more |
 | 6 | Urgent repairs, a delay that adapts | A long delay, without its bad side |
 

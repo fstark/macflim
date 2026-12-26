@@ -3,6 +3,8 @@
 /// Usage:
 ///   flimstreamer [--port <port>] [--byterate <n>] <file.flim>
 ///
+/// --byterate: bytes of sound and picture per tick, instead of what the client asks for.
+///
 /// Loads a .flim file, waits for a client HELLO on the given UDP port (default 5004),
 /// then stays half a second ahead of what the client plays. See docs/STREAMING-SOUND.md.
 /// Serves one client after the other, until Ctrl-C.
@@ -45,7 +47,7 @@ constexpr uint32_t MAX_DELAY = 600; // 10 seconds
 struct server_config
 {
     uint16_t port = DEFAULT_PORT;
-    size_t max_byterate = 0; // 0 = use flim/client minimum
+    size_t max_byterate = 0; // 0 = what the client asks for
     std::string flim_path;
 };
 
@@ -120,10 +122,9 @@ void serve_client(const server_config &config, const flim_info &info, const std:
     auto codecs = build_codecs(hello, info.width, info.height);
     auto source = make_flim_source(config.flim_path);
 
-    //  Use the smallest of server-configured, client-requested, and flim-native byterate
-    size_t byterate = std::min<size_t>(hello.byterate, info.byterate);
-    if (config.max_byterate > 0)
-        byterate = std::min(byterate, config.max_byterate);
+    //  What the client asks for, unless we were told otherwise. More than the flim has would be useless
+    const size_t wanted = config.max_byterate > 0 ? config.max_byterate : hello.byterate;
+    const size_t byterate = std::min<size_t>(wanted, info.byterate);
 
     session_config sc;
     sc.max_byterate = byterate;
