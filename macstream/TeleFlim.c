@@ -3,7 +3,9 @@
 
 	It says hello to the server, then keeps half a second of packets in
 	reserve. An interrupt counts the ticks and plays the sound, 60 times per
-	second: from the screen on a Plus or a SE, from the sound driver on others. The main loop receives, and draws the packets of the tick.
+	second: from the screen on a Plus or a SE, from the sound driver on others,
+	or from the Sound Manager if it is recent. The main loop receives, and draws
+	the packets of the tick.
 	We are the clock: we tell the server which tick we
 	play and which packets we got, and it stays ahead of us.
 
@@ -16,6 +18,7 @@
 #pragma options(!mc68020)			/* to run on a Plus too */
 
 #include <Retrace.h>
+#include <Sound.h>
 
 #include "MacUDP.h"
 #include "ServerAddress.h"
@@ -246,6 +249,15 @@ static void OpenScreen()
 	TextFont( 0 );
 }
 
+	/* screenBits doesn't tell: it can keep the size that a line had before the System chose the colours */
+static Boolean IsBlackAndWhite()
+{
+	GDHandle device;
+	if (*(short *)0x28E & 0x4000) return TRUE;	/* ROM85: no Color QuickDraw */
+	device = *(GDHandle *)0x8A4;		/* MainDevice */
+	return !device || (**(**device).gdPMap).pixelSize == 1;
+}
+
 static void CloseScreen()
 {
 	MBarHeight = menuBar;
@@ -442,7 +454,7 @@ static void Silence()
 	silent = TRUE;
 }
 
-static void StartSound()
+static void StartDirect()
 {
 	short i;
 	if (!directSound) return;
@@ -454,7 +466,7 @@ static void StartSound()
 	VIA( kVIABufferB ) &= 0x7F;
 }
 
-static void StopSound()
+static void StopDirect()
 {
 	if (!directSound) return;
 	Silence();
@@ -583,7 +595,7 @@ static unsigned long queued;		/* the last tick we gave to the driver */
 static volatile Boolean stopping, driverFailed;
 static Boolean driverSound;
 
-static pascal void SoundDone();
+static pascal void WriteDone();
 
 static void QueueSound( Write *w )
 {
@@ -598,13 +610,13 @@ static void QueueSound( Write *w )
 	pb->ioParam.ioRefNum = kSoundDriver;
 	pb->ioParam.ioBuffer = sound ? sound - kSoundHeader : (Ptr)&driverSilence;
 	pb->ioParam.ioReqCount = kSamples;
-	pb->ioParam.ioCompletion = (ProcPtr)SoundDone;
+	pb->ioParam.ioCompletion = (ProcPtr)WriteDone;
 	asm { movea.l pb, a0
 	      dc.w 0xA403 }				/* Write, without waiting */
 }
 
 	/* The interrupt of the sound driver. The other write starts now */
-static pascal void SoundDone()
+static pascal void WriteDone()
 {
 	Write *w;
 	asm { move.l a5, -(a7)
@@ -625,9 +637,7 @@ static pascal void SoundDone()
 static void StartDriver()
 {
 	short i;
-	driverSilence.rate = 0x10000;
-	for (i = 0; i < kSamples/2; i++) driverSilence.samples[i] = 0x8080;
-	queued = tick;
+	driverSound = TRUE;
 	for (i = 0; i < 2; i++)
 	{
 		writes[i].myA5 = *(long *)0x904;
@@ -640,6 +650,111 @@ static void StopDriver()
 	long start = TickCount();
 	stopping = TRUE;
 	while ((writes[0].pb.ioParam.ioResult > 0 || writes[1].pb.ioParam.ioResult > 0) && TickCount() - start < 60) ;
+}
+
+	/*
+		From version 3, the Sound Manager starts and stops a sound at each write
+		to the sound driver: a click per tick. So we give it two buffers of one
+		tick, that it plays in turn without a stop. Version 2 is too slow for
+		that. See "Playback Sound.c" in MacFlim.
+
+		It asks for two or three buffers in a row, then for none during that
+		time. So the interrupt of the screen counts the ticks for the picture,
+		and only follows the sound.
+	*/
+
+static SndChannelPtr channel;		/* 0 if we don't use it */
+static SndDoubleBufferHeader buffers;
+
+	/* What we keep in each buffer */
+#define kBufferA5 0
+#define kBufferPlays 1				/* a tick, or 0 for a pause */
+
+static volatile unsigned long heard;	/* the last tick that the Sound Manager began */
+#define kBurst 4					/* the picture is never later than that, in ticks */
+
+static Ptr ToolAddress( short trap )
+{
+	Ptr address;
+	asm { move.w trap, d0
+	      dc.w 0xA746				/* GetToolTrapAddress */
+	      move.l a0, address }
+	return address;
+}
+
+static Boolean HasSoundManager3()
+{
+	NumVersion version;
+	if (ToolAddress( 0xA800 ) == ToolAddress( 0xA89F )) return FALSE;	/* no _SoundDispatch */
+	version = SndSoundManagerVersion();
+	return *(unsigned char *)&version >= 3;
+}
+
+static void FillBuffer( SndDoubleBufferPtr buffer )
+{
+	Ptr sound = 0L;
+	buffer->dbUserInfo[kBufferPlays] = 0;
+	if (stopping) buffer->dbFlags |= dbLastBuffer;
+	else if (MayAdvance( queued ))
+	{
+		buffer->dbUserInfo[kBufferPlays] = ++queued;
+		sound = FindSound( queued );
+	}
+	BlockMove( sound ? sound : (Ptr)driverSilence.samples, (Ptr)buffer->dbSoundData, (long)kSamples );
+	buffer->dbNumFrames = kSamples;
+	buffer->dbFlags |= dbBufferReady;
+}
+
+	/* The interrupt of the Sound Manager. The other buffer starts now */
+static pascal void BufferDone( SndChannelPtr from, SndDoubleBufferPtr buffer )
+{
+	SndDoubleBufferPtr other;
+	asm { move.l a5, -(a7)
+	      movea.l buffer, a0
+	      movea.l 8(a0), a5 }		/* kBufferA5 */
+	other = buffers.dbhBufferPtr[buffer == buffers.dbhBufferPtr[0]];
+	if (other->dbUserInfo[kBufferPlays]) heard = other->dbUserInfo[kBufferPlays];
+	FillBuffer( buffer );
+	asm { move.l (a7)+, a5 }
+}
+
+	/* The interrupt of the screen, when the Sound Manager plays */
+static void FollowSound()
+{
+	MeasureTick( kDriverVeryLate );
+	if (tick < heard) tick++;
+	if (tick + kBurst < heard) tick++;
+}
+
+static Boolean StartManager()
+{
+	short i;
+	if (!HasSoundManager3()) return FALSE;
+	buffers.dbhNumChannels = 1;
+	buffers.dbhSampleSize = 8;
+	buffers.dbhSampleRate = rate22khz;
+	buffers.dbhDoubleBack = (ProcPtr)BufferDone;
+	for (i = 0; i < 2; i++)
+	{
+		SndDoubleBufferPtr buffer = (SndDoubleBufferPtr)NewPtrClear( sizeof(SndDoubleBuffer) + kSamples );
+		if (!(buffers.dbhBufferPtr[i] = buffer)) return FALSE;
+		buffer->dbUserInfo[kBufferA5] = *(long *)0x904;
+	}
+	if (SndNewChannel( &channel, sampledSynth, initMono, 0L )) { channel = 0L; return FALSE; }
+	for (i = 0; i < 2; i++) FillBuffer( buffers.dbhBufferPtr[i] );
+	if (SndPlayDoubleBuffer( channel, &buffers ))
+	{
+		SndDisposeChannel( channel, TRUE );
+		channel = 0L;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void StopManager()
+{
+	stopping = TRUE;
+	SndDisposeChannel( channel, TRUE );
 }
 
 	/* From the main loop: gives back the packets that were drawn, once their sound is over */
@@ -679,7 +794,8 @@ static pascal void DoVBL()
 	asm { move.l a5, -(a7)
 	      move.l -4(a0), a5 }
 	task.vbl.vblCount = 1;
-	PlayTick();
+	if (channel) FollowSound();
+	else PlayTick();
 	asm { move.l (a7)+, a5 }
 }
 
@@ -695,18 +811,28 @@ static short StartScreen()
 
 static short StartPlaying()
 {
-	StartSound();
-	driverSound = !directSound;
-	if (!driverSound) return StartScreen();
-	StartDriver();
-	return 0;
+	short i, error;
+	StartDirect();
+	if (directSound) return StartScreen();
+	driverSilence.rate = 0x10000;
+	for (i = 0; i < kSamples/2; i++) driverSilence.samples[i] = 0x8080;
+	queued = tick;
+	heard = tick;
+	if (!StartManager())
+	{
+		StartDriver();
+		return 0;
+	}
+	if (error = StartScreen()) StopManager();
+	return error;
 }
 
 static void StopPlaying()
 {
+	if (channel) StopManager();
 	if (driverSound) StopDriver();
 	else VRemove( (QElemPtr)&task.vbl );
-	StopSound();
+	StopDirect();
 }
 
 	/* Keeps a copy of the packet until its tick */
@@ -863,7 +989,7 @@ static void Play()
 				next = 0;			/* tell the server how much room we have */
 				HideCursor();
 				PaintRect( &window->portRect );
-				if (StartPlaying()) { StopSound(); return; }
+				if (StartPlaying()) { StopDirect(); return; }
 			}
 
 			UDPPrepare( &returns[i], kUDPBfrReturn );
@@ -902,7 +1028,7 @@ static void Summary()
 	Add( "\pProcessor used: " );
 	AddNumber( 100 - idle*60/ticks*100/baseIdle ); Add( "\p%" );
 	Say( text, 1 );
-	if (directSound || driverSound)
+	if (directSound || driverSound || channel)
 	{
 		length = 0;
 		Add( "\pLongest time between two ticks: " );
@@ -927,7 +1053,7 @@ main()
 	InitCursor();
 
 	OpenScreen();
-	if (screen.rowBytes*8L >= 2L*screen.bounds.right)
+	if (!IsBlackAndWhite())
 	{
 		Say( "\pPlease set your monitor to black and white first", 0 );
 		WaitClick();

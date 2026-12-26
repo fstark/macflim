@@ -1,6 +1,6 @@
 # Streaming to a real Mac: what to run, what to note
 
-For an SE or an SE/30 with an Ethernet card. "The computer" is the modern one, which runs the servers. Only tested in an emulator so far, with System 7.0.1, MacTCP 2.0.6 and 4 MB of memory or more.
+For an SE or an SE/30 with an Ethernet card. "The computer" is the modern one, which runs the servers. Only tested in an emulator so far, with System 7.0.1 and 7.5.3, MacTCP 2.0.6 and 4 MB of memory or more.
 
 ## Before
 
@@ -78,4 +78,4 @@ If the SE can't follow, try fewer bytes: `./flimstreamer --byterate 800 sweet.fl
 - A photo of the last screen of TeleFlim, for each flim
 - What you heard and saw
 
-On a Mac with Sound Manager 3 (maybe a IIsi, LC or Color Classic), expect clicks: TeleFlim can't avoid them yet.
+On a IIsi, LC or Color Classic: set the monitor to black and white first. With Sound Manager 3 (System 7.5 has it), TeleFlim plays the sound in another way, to avoid clicks. Do you hear any?

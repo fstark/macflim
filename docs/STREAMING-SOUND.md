@@ -123,7 +123,9 @@ The `invert` codec isn't used: losing one such packet would leave the whole scre
 
 **On a Mac II**, the sound driver plays the samples in place, from the packet, and calls us when it is done. It always has two ticks: one that plays, and the next one. So we can be late by a whole tick without harm. The driver is the clock there, not the screen. In the emulator, the 3600 ticks of a minute are exact, for about 58% of the processor (62% with an `se30` flim).
 
-This suits Sound Manager 2, as on an SE/30 with System 7.0.1. With Sound Manager 3, the driver clicks at each write (#66). MacFlim uses a double buffer there, and TeleFlim doesn't yet.
+This suits Sound Manager 2, as on an SE/30 with System 7.0.1.
+
+**With Sound Manager 3**, some Macs click each time a sound ends (#55, #66). So TeleFlim gives the Sound Manager two buffers of one tick that it plays in turn without a stop, as MacFlim does. It asks for two or three ticks in a row, then for none during that time: drawing at that rhythm made half of the images late. So the interrupt of the screen counts the ticks for the picture, and only follows the sound. On the emulated Mac II with System 7.5.3, the 3600 ticks and the last image are exact, even with lost packets. The emulator doesn't imitate the clicks, with either method: only a real Mac can tell that they are gone.
 
 It also answers the question of giving time to the system. While playing, nobody needs it: MacTCP works with interrupts too. TeleFlim already plays without giving any.
 
@@ -165,7 +167,7 @@ The first versions of TeleFlim and NetSpeed showed too much, by up to 24% on an 
 ## To check early
 
 - **Interrupts blocked by a real network card.** We need ours at every tick. The floppy driver switches interrupts off while it reads, and the driver of a network card could do the same. The emulator can't tell. The last screen of TeleFlim shows the longest time between two ticks, and how many were too late for the sound: more than 8 ms on a Plus, a whole tick on a Mac II. If a tick is missed, a Plus plays the sound of the one before again. What to run on a real Mac: [REAL-MACS.md](../macstream/REAL-MACS.md).
-- **Sound Manager 3** (IIsi, LC or Color Classic with a recent System): clicks are likely, see above.
+- **Sound Manager 3** (IIsi, LC or Color Classic with a recent System): are the clicks gone? See above.
 - **Real Ethernet cards**, above all on a Plus, where they use the SCSI port. They will be slower than in the emulator.
 
 ## Decisions
