@@ -73,6 +73,8 @@ class streaming_session
   private:
     void process_pending_feedback(double now);
     void send_again(double now);
+    /// Will the client soon play a tick for which it misses a packet?
+    [[nodiscard]] bool reserve_in_danger() const;
     void send_tick(double now);
     void send(uint32_t tick, std::vector<uint8_t> video, double now);
     /// Reads the images up to the one of this tick. False if the flim ends before

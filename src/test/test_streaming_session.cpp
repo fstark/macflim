@@ -340,8 +340,8 @@ TEST_CASE("streaming_session — images last as long as the source says, with by
         CHECK(packets[tick] + packets[tick + 1] + packets[tick + 2] >= 1);
     for (int i = 0; i < 3; ++i)
     {
-        CHECK(bytes[i] > 2500); // 75% of 400 bytes for 10 ticks
-        CHECK(bytes[i] < 4000);
+        CHECK(bytes[i] > 2500);             // 400 bytes for 10 ticks
+        CHECK(bytes[i] < 4300);             // and a few small packets, to say how far we are
         CHECK(first[i] > bytes[i] * 3 / 4); // Shown as soon as possible
     }
 }
@@ -374,26 +374,32 @@ TEST_CASE("streaming_session — sends missing packets again, the same ones, whi
     CHECK(t.session->stats().packets_lost == 2);
 }
 
-TEST_CASE("streaming_session — losses lower the byte rate")
+TEST_CASE("streaming_session — a reserve in danger lowers the byte rate, losses alone don't")
 {
-    test_session t(1000, 1);
-    const auto initial = t.session->stats().current_byterate;
-    double now = 0;
-    uint32_t tick = 0;
-    for (; now < 300; ++now)
+    //  One packet in 10 is late: it only arrives when it plays in `margin` ticks
+    for (uint32_t margin : {2, 25})
     {
-        (void)t.session->step(now);
-        if (static_cast<int>(now) % 10 == 9)
+        CAPTURE(margin);
+        test_session t(1000, 1);
+        t.say(0, 0);
+        double now = 0;
+        for (; now < 60; ++now)
+            (void)t.session->step(now);
+        for (uint32_t tick = 1; tick < 600; tick += 6)
         {
-            const auto last = t.session->stats().packets_sent;
             std::vector<uint32_t> missing;
-            for (uint32_t seq = 1; seq < last; seq += 3)
-                missing.push_back(seq);
-            tick = std::min(tick + 10, t.session->stats().ticks_sent);
-            t.say(tick, last, missing);
+            for (size_t i = 0; i < t.link->sent.size(); ++i)
+                if (const auto header = t.sent(i).header; header.seq % 10 == 0 && header.tick > tick + margin)
+                    missing.push_back(header.seq);
+            t.say(tick, t.session->stats().packets_sent, missing);
+            for (int i = 0; i < 6; ++i, ++now)
+                (void)t.session->step(now);
         }
+        if (margin == 2)
+            CHECK(t.session->stats().current_byterate == 500);
+        else
+            CHECK(t.session->stats().current_byterate > 1000);
     }
-    CHECK(t.session->stats().current_byterate < initial);
 }
 
 TEST_CASE("streaming_session — ignores feedback from another session, or impossible")

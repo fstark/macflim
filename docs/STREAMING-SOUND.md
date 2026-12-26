@@ -1,6 +1,6 @@
 # Streaming: sound and delay
 
-How streaming works, and the plan for the next steps. Steps 1, 2 and 5 are done: see "Steps".
+How streaming works, and the plan for the next steps. Steps 1, 2, 3 and 5 are done: see "Steps".
 
 At first, the Mac drew each frame as soon as it arrived. This worked, but it left no room for anything to go wrong: a late packet was a late picture, and a late sound would have been a click.
 
@@ -97,6 +97,20 @@ With the sound of one tick, a packet has 1080 bytes left for the picture, agains
 
 **Lost, or late?** A packet is lost if one sent 3 ticks later has arrived. If nothing newer has arrived, the Mac may only be busy: the server waits for half a second before it sends anything again. The first version didn't make the difference. On a Plus, two busy seconds of a flim were enough: it sent everything twice, and the Plus never recovered.
 
+**Which byte rate?** When packets get lost at random, sending less doesn't help: sending them again is enough. When the link, or the Mac, is too slow, sending less is the only cure. The reserve tells the difference: it only shrinks in the second case. So the server lowers the byte rate by 30% if a packet that is only slow to arrive plays in less than half of the delay, or one that is sent again in less than a quarter. Otherwise, it raises it by 5% every half second. It never goes below 500 bytes per tick, as the sound takes 376.
+
+In a simulator, for the minute of Sweet Dreams with 1456 bytes per tick at most:
+
+| Network | Wrong pixels, before | Now | Ticks without sound, before | Now |
+|---|---|---|---|---|
+| 5% lost | 0.21% | 0.04% | 0 | 0 |
+| 15% lost | 4.38% | 0.05% | 7 | 7 |
+| 1000 bytes per tick | 0.90% | 0.48% | 176 | 70 |
+| 700 bytes per tick | 1.12% | 0.96% | 146 | 24 |
+| 800 bytes per tick, 100 ms, 2% lost, 1 second in reserve | 1.41% | 0.75% | 69 | 174 |
+
+The last one is worse for the sound: on a slow link that also loses packets, a repair often comes too late. To see again when we try the internet.
+
 The `invert` codec isn't used: losing one such packet would leave the whole screen inverted.
 
 ## On the Mac
@@ -143,7 +157,7 @@ The first versions of TeleFlim and NetSpeed showed too much, by up to 24% on an 
 |---|---|---|
 | 1 | **Done.** New packets, the reserve, drawing at each tick | The same flim, steadier |
 | 2 | **Done.** Sound, on the Plus and the Mac II | A music video |
-| 3 | Sending again: works, 3 or 4 times in half a second. Lower the byte rate less: with 5% of losses, all repaired, it fell from 1456 to 280 in a minute | Hold a key to lose packets: nothing happens |
+| 3 | **Done.** Sending again, 3 or 4 times in half a second, without lowering the byte rate when the losses are repaired | Hold a key to lose packets: nothing happens |
 | 4 | Several packets per tick: works for images that last several ticks. Allow more than one packet per tick on average | Better `se30` flims |
 | 5 | **Done.** Fewer packets: the sound of several ticks in one. It saves 7% of an SE | Nothing, but real Macs need it more |
 | 6 | Urgent repairs, a delay that adapts | A long delay, without its bad side |

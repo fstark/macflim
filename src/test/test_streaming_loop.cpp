@@ -27,6 +27,7 @@ struct network_config
     double delay = 1;     // Ticks
     double jitter = 0;    // More ticks, at random: packets arrive in any order
     double down_from = -1, down_to = -1;
+    double bytes_per_tick = 0; // The speed of the link. 0: no limit
 };
 
 /// Packets on their way, by arrival time
@@ -35,8 +36,17 @@ template <typename T> class wire
   public:
     wire(const network_config &config, unsigned seed) : config_{config}, random_{seed} {}
 
-    void send(const T &packet, double now)
+    void send(const T &packet, double now, size_t size = 0)
     {
+        if (config_.bytes_per_tick > 0 && size > 0)
+        {
+            //  A slow link has a queue. When it is full, packets are lost
+            free_at_ = std::max(free_at_, now);
+            if ((free_at_ - now) * config_.bytes_per_tick > 16000)
+                return;
+            free_at_ += static_cast<double>(size) / config_.bytes_per_tick;
+            now = free_at_;
+        }
         if (chance() < config_.loss || (now >= config_.down_from && now < config_.down_to))
             return;
         for (int copies = chance() < config_.duplicate ? 2 : 1; copies > 0; --copies)
@@ -61,6 +71,7 @@ template <typename T> class wire
     network_config config_;
     std::mt19937 random_;
     std::multimap<double, T> packets_;
+    double free_at_ = 0;
 };
 
 struct world
@@ -80,7 +91,7 @@ class simulated_transport : public transport
     explicit simulated_transport(world &w) : world_{w} {}
     void send(std::span<const uint8_t> packet) override
     {
-        world_.to_client.send({packet.begin(), packet.end()}, world_.now);
+        world_.to_client.send({packet.begin(), packet.end()}, world_.now, packet.size());
     }
     std::optional<feedback_packet> receive_feedback() override
     {
@@ -257,6 +268,19 @@ TEST_CASE("streaming loop: when the network stops, the flim pauses, then goes on
         CHECK(r.same_screen);
         CHECK(r.time < 600 + 70 + length);
     }
+}
+
+TEST_CASE("streaming loop: random losses don't lower the byte rate, a slow link does")
+{
+    const auto good = play(1800, 1, {});
+    const auto lossy = play(1800, 1, {.loss = 0.1, .jitter = 0.5});
+    CHECK(lossy.stats.current_byterate > good.stats.current_byterate * 3 / 4);
+
+    const auto slow = play(1800, 1, {.bytes_per_tick = 480});
+    CHECK(slow.state == streaming_session::state::finished);
+    CHECK(slow.stats.current_byterate < 1000);
+    CHECK(slow.silent_ticks < 1800 / 20);
+    CHECK(slow.same_screen);
 }
 
 TEST_CASE("client_reserve: after a pause, waits for the packets that are missing")

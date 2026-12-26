@@ -182,6 +182,9 @@ public:
 ```
 
 **Strategy (AIMD — additive increase, multiplicative decrease):**
+
+> Replaced: see "Which byte rate?" in [STREAMING-SOUND.md](STREAMING-SOUND.md).
+
 - Loss ratio > 10% over the window → reduce `current_byterate_` by 20%
 - Loss ratio = 0 for 2 full windows (120 frames) → increase by 5%, capped at `max_byterate_`
 - Minimum byterate = 8 bytes/frame (enough for a null codec header)
@@ -437,6 +440,8 @@ If the server gets no feedback for 60+ frames, the in-flight buffer grows. The `
 ---
 
 ## 7. Adaptive Rate Control
+
+> Replaced: see "Which byte rate?" in [STREAMING-SOUND.md](STREAMING-SOUND.md).
 
 ### Why it matters
 

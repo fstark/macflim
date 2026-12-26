@@ -38,6 +38,15 @@ constexpr double LATER = 3;
 /// its packets must not get more of them. So we wait for that many ticks
 constexpr double RESEND_AFTER = 30;
 
+/// The byte rate is too high if a packet that is only slow to arrive plays in less than half of the
+/// delay: they queue up somewhere. One that got lost at random is late too, but it is sent again: it only
+/// counts in the last quarter
+constexpr uint32_t SLOW_DANGER = 2;
+constexpr uint32_t LOST_DANGER = 4;
+
+/// Ticks between two changes of the byte rate, at least
+constexpr double MIN_RATE_INTERVAL = 30;
+
 /// Room that we assume on the client until it tells
 constexpr uint16_t FIRST_ROOM = 8;
 
@@ -58,7 +67,7 @@ streaming_session::streaming_session(frame_source source, std::vector<codec_spec
                    initial.fill(0xFF); // The client starts with a black screen
                    return initial;
                }()},
-      rate_ctrl_{config.max_byterate}
+      rate_ctrl_{config.max_byterate, std::max<double>(config.delay, MIN_RATE_INTERVAL)}
 {
     assert(!codecs_.empty());
     feedback_.room = FIRST_ROOM;
@@ -80,8 +89,7 @@ streaming_session::state streaming_session::step(double now)
     if (now - feedback_at_ > CLIENT_GONE)
         return state::client_gone;
 
-    //  At least a full packet per tick, so that a small byte rate isn't blocked
-    const double rate = FILL_SPEED * static_cast<double>(std::max(config_.max_byterate, MAX_PACKET_SIZE));
+    const double rate = FILL_SPEED * static_cast<double>(rate_ctrl_.current_byterate());
     send_now_ = std::min(send_now_ + (now - last_step_) * rate, 3 * rate);
     last_step_ = now;
 
@@ -118,7 +126,6 @@ void streaming_session::process_pending_feedback(double now)
 
         for (const auto &outcome : tracker_.process_feedback(*fb))
         {
-            rate_ctrl_.record_outcome(outcome.played && outcome.sent_count == 1);
             if (!outcome.played)
             {
                 ++stats_.packets_lost;
@@ -137,7 +144,24 @@ void streaming_session::process_pending_feedback(double now)
         client_moves_ = fb->tick > feedback_.tick;
         feedback_ = *fb;
         feedback_at_ = now;
+        rate_ctrl_.update(now, reserve_in_danger());
     }
+}
+
+bool streaming_session::reserve_in_danger() const
+{
+    if (feedback_.tick == 0)
+        return false; // Not started yet
+    if (!client_moves_)
+        return true; // The reserve is empty: a pause
+    return std::ranges::any_of(tracker_.in_flight(),
+                               [&](const auto &p)
+                               {
+                                   if (p.received)
+                                       return false;
+                                   const bool slow = p.sent_count == 1 && p.sent_at + LATER > newest_received_;
+                                   return p.tick <= feedback_.tick + config_.delay / (slow ? SLOW_DANGER : LOST_DANGER);
+                               });
 }
 
 void streaming_session::send_again(double now)
@@ -229,7 +253,7 @@ void streaming_session::send_tick(double now)
     {
         //  The longer the image stays, the more bytes the client has time to receive. The sound comes first
         const size_t ticks = end - start;
-        const size_t bytes = rate_ctrl_.budget_for_next_frame() * ticks;
+        const size_t bytes = rate_ctrl_.current_byterate() * ticks;
         const size_t sound = content.sound.empty() ? 0 : SOUND_BLOCK_SIZE * ticks;
         image_bytes_ = std::min(image_bytes_, MAX_SAVED) + (bytes > sound ? bytes - sound : 0);
     }
