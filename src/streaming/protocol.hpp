@@ -29,6 +29,19 @@
 ///        10: height       (uint16)
 ///        12: title        (length + 35 characters, a string for the Toolbox)
 ///
+///   POSTER (client → server) — 12 bytes: what does this flim look like?
+///     0: magic    "FLMP"  (uint32)
+///     4: version          (uint16)
+///     6: 0                (uint16)
+///     8: flim             (uint32, id of the flim)
+///
+///   IMAGE (server → client) — 12-byte header + 1376 bytes:
+///     0: magic    "FLMI"  (uint32)
+///     4: version          (uint16)
+///     6: 0                (uint16)
+///     8: flim             (uint32, as asked)
+///    12: poster           (128x86, 1 is black. Nothing if the flim has no poster, or doesn't exist)
+///
 ///   HELLO (client → server) — 30 bytes, fixed:
 ///     0: magic    "FLMS"  (uint32)
 ///     4: version          (uint16)
@@ -87,6 +100,8 @@ constexpr uint32_t MAGIC_DATA = 0x464C4D44;      // "FLMD"
 constexpr uint32_t MAGIC_FEEDBACK = 0x464C4D52;  // "FLMR"
 constexpr uint32_t MAGIC_LIST = 0x464C4D4C;      // "FLML"
 constexpr uint32_t MAGIC_CATALOGUE = 0x464C4D43; // "FLMC"
+constexpr uint32_t MAGIC_POSTER = 0x464C4D50;    // "FLMP"
+constexpr uint32_t MAGIC_IMAGE = 0x464C4D49;     // "FLMI"
 
 constexpr uint16_t PROTOCOL_VERSION = 4;
 
@@ -103,6 +118,9 @@ constexpr size_t FEEDBACK_SIZE = 48;
 constexpr size_t LIST_SIZE = 8;
 constexpr size_t CATALOGUE_HEADER_SIZE = 12;
 constexpr size_t FLIM_ENTRY_SIZE = 48;
+constexpr size_t POSTER_REQUEST_SIZE = 12;
+constexpr size_t IMAGE_HEADER_SIZE = 12;
+constexpr size_t POSTER_SIZE = 128 / 8 * 86; // As in the flims
 
 /// Largest UDP payload that Ethernet carries in one packet
 constexpr size_t MAX_PACKET_SIZE = 1472;
@@ -180,6 +198,21 @@ struct catalogue_packet
     std::vector<flim_entry> flims; // MAX_FLIMS_PER_PACKET at most
 };
 
+/// What does a flim look like? (client → server)
+struct poster_packet
+{
+    uint16_t version = PROTOCOL_VERSION;
+    uint32_t flim = 0;
+};
+
+/// The poster of a flim (server → client)
+struct image_packet
+{
+    uint16_t version = PROTOCOL_VERSION;
+    uint32_t flim = 0;
+    std::vector<uint8_t> poster; // POSTER_SIZE bytes, or none
+};
+
 /// Header of a data packet (server → client). Sound and video follow.
 struct data_header
 {
@@ -216,6 +249,8 @@ struct feedback_packet
 [[nodiscard]] std::vector<uint8_t> serialize(const feedback_packet &p);
 [[nodiscard]] std::vector<uint8_t> serialize(const list_packet &p);
 [[nodiscard]] std::vector<uint8_t> serialize(const catalogue_packet &p);
+[[nodiscard]] std::vector<uint8_t> serialize(const poster_packet &p);
+[[nodiscard]] std::vector<uint8_t> serialize(const image_packet &p);
 
 // --- Deserialization (big-endian wire bytes → native structs) ---
 // All return nullopt on truncated data, wrong magic, or values that make no sense.
@@ -251,6 +286,8 @@ struct data_view
 [[nodiscard]] std::optional<feedback_packet> parse_feedback(const uint8_t *data, size_t len);
 [[nodiscard]] std::optional<list_packet> parse_list(const uint8_t *data, size_t len);
 [[nodiscard]] std::optional<catalogue_packet> parse_catalogue(const uint8_t *data, size_t len);
+[[nodiscard]] std::optional<poster_packet> parse_poster(const uint8_t *data, size_t len);
+[[nodiscard]] std::optional<image_packet> parse_image(const uint8_t *data, size_t len);
 
 /// Identify a packet's type from its magic bytes without fully parsing it.
 /// Returns the magic value, or nullopt if fewer than 4 bytes.

@@ -64,6 +64,9 @@ served_flim read_flim(const std::string &path)
                     .width = static_cast<uint16_t>(result.info.width),
                     .height = static_cast<uint16_t>(result.info.height),
                     .title = title_of(path)};
+    //  Some flims have none, or an empty one
+    if (const auto *poster = fl.find_component_data(component_type::poster); poster && poster->size() >= POSTER_SIZE)
+        result.poster.assign(poster->begin(), poster->begin() + POSTER_SIZE);
     return result;
 }
 

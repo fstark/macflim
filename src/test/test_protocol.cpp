@@ -393,4 +393,28 @@ TEST_CASE("protocol: parse tolerates trailing bytes")
     CHECK(parsed->last_seq == 7);
 }
 
+TEST_CASE("protocol: posters")
+{
+    const auto request = serialize(poster_packet{.flim = 0x01020304});
+    REQUIRE(request.size() == POSTER_REQUEST_SIZE);
+    CHECK(parse_poster(request.data(), request.size())->flim == 0x01020304);
+    CHECK_FALSE(parse_poster(request.data(), request.size() - 1).has_value());
+    CHECK_FALSE(parse_list(request.data(), request.size()).has_value());
+
+    std::vector<uint8_t> poster(POSTER_SIZE);
+    for (size_t i = 0; i < poster.size(); ++i)
+        poster[i] = static_cast<uint8_t>(i);
+    const auto image = serialize(image_packet{.flim = 7, .poster = poster});
+    CHECK(image.size() <= MAX_PACKET_SIZE);
+    REQUIRE(parse_image(image.data(), image.size()).has_value());
+    CHECK(parse_image(image.data(), image.size())->flim == 7);
+    CHECK(parse_image(image.data(), image.size())->poster == poster);
+    CHECK_FALSE(parse_image(image.data(), image.size() - 1).has_value());
+
+    const auto none = serialize(image_packet{.flim = 7, .poster = {}});
+    REQUIRE(parse_image(none.data(), none.size()).has_value());
+    CHECK(parse_image(none.data(), none.size())->poster.empty());
+    CHECK_THROWS((void)serialize(image_packet{.flim = 7, .poster = {1, 2, 3}}));
+}
+
 } // namespace macflim

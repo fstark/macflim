@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <map>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -120,6 +121,7 @@ struct udp_transport::impl
     uint16_t client_number = 0;     // Which the client chose for this HELLO
     std::vector<uint8_t> hello_ack; // To send again, until the client gets it
     std::vector<flim_entry> catalogue;
+    std::map<uint32_t, std::vector<uint8_t>> posters; // By id of the flim
 
     //  HELLOs from the computer of the client since its last feedback. A client that plays sends
     //  several feedbacks per second, and a new one sends one HELLO per second
@@ -191,6 +193,23 @@ struct udp_transport::impl
         send_to(serialize(page), from);
     }
 
+    //  Anyone can ask about the flims, at any time. False if this packet is something else
+    bool answer_question(const uint8_t *data, size_t size, const sockaddr_in &from)
+    {
+        if (const auto list = parse_list(data, size))
+            answer(*list, from);
+        else if (const auto request = parse_poster(data, size))
+        {
+            const auto it = posters.find(request->flim);
+            send_to(serialize(image_packet{.flim = request->flim,
+                                           .poster = it == posters.end() ? std::vector<uint8_t>{} : it->second}),
+                    from);
+        }
+        else
+            return false;
+        return true;
+    }
+
     //  Non-blocking receive. Returns the number of bytes read, or 0 if nothing available.
     //  Stores the sender address in from_addr.
     ssize_t recv_from(uint8_t *buf, size_t buf_size, sockaddr_in &from_addr)
@@ -233,11 +252,8 @@ std::optional<feedback_packet> udp_transport::receive_feedback()
     sockaddr_in from;
     while (auto n = impl_->recv_from(buf.data(), buf.size(), from))
     {
-        if (auto list = parse_list(buf.data(), static_cast<size_t>(n)))
-        {
-            impl_->answer(*list, from);
+        if (impl_->answer_question(buf.data(), static_cast<size_t>(n), from))
             continue;
-        }
         const auto &client = impl_->client_addr;
         if (from.sin_addr.s_addr != client.sin_addr.s_addr)
             continue;
@@ -299,14 +315,14 @@ std::optional<hello_packet> udp_transport::wait_for_hello(const std::function<bo
             meet(*hello, from);
             return hello;
         }
-        if (auto list = parse_list(buf.data(), static_cast<size_t>(n)))
-            impl_->answer(*list, from);
+        impl_->answer_question(buf.data(), static_cast<size_t>(n), from);
     }
     return std::nullopt;
 }
 
-void udp_transport::set_catalogue(std::vector<flim_entry> flims)
+void udp_transport::set_catalogue(std::vector<flim_entry> flims, std::map<uint32_t, std::vector<uint8_t>> posters)
 {
+    impl_->posters = std::move(posters);
     impl_->catalogue = std::move(flims);
 }
 

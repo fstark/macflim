@@ -155,6 +155,60 @@ std::vector<uint8_t> serialize(const catalogue_packet &p)
     return buf;
 }
 
+std::vector<uint8_t> serialize(const poster_packet &p)
+{
+    std::vector<uint8_t> buf;
+    buf.reserve(POSTER_REQUEST_SIZE);
+    push_u32(buf, MAGIC_POSTER);
+    push_u16(buf, p.version);
+    push_u16(buf, 0);
+    push_u32(buf, p.flim);
+    return buf;
+}
+
+std::vector<uint8_t> serialize(const image_packet &p)
+{
+    if (!p.poster.empty() && p.poster.size() != POSTER_SIZE)
+        throw std::invalid_argument("This poster doesn't have the right size");
+    std::vector<uint8_t> buf;
+    buf.reserve(IMAGE_HEADER_SIZE + p.poster.size());
+    push_u32(buf, MAGIC_IMAGE);
+    push_u16(buf, p.version);
+    push_u16(buf, 0);
+    push_u32(buf, p.flim);
+    buf.insert(buf.end(), p.poster.begin(), p.poster.end());
+    return buf;
+}
+
+std::optional<poster_packet> parse_poster(const uint8_t *data, size_t len)
+{
+    if (len < POSTER_REQUEST_SIZE)
+        return std::nullopt;
+    const uint8_t *p = data;
+    if (read4(p) != MAGIC_POSTER)
+        return std::nullopt;
+    poster_packet pkt;
+    pkt.version = read2(p);
+    (void)read2(p);
+    pkt.flim = read4(p);
+    return pkt.version == PROTOCOL_VERSION ? std::optional{pkt} : std::nullopt;
+}
+
+std::optional<image_packet> parse_image(const uint8_t *data, size_t len)
+{
+    if (len != IMAGE_HEADER_SIZE && len != IMAGE_HEADER_SIZE + POSTER_SIZE)
+        return std::nullopt;
+    const uint8_t *p = data;
+    if (read4(p) != MAGIC_IMAGE)
+        return std::nullopt;
+    image_packet pkt;
+    pkt.version = read2(p);
+    (void)read2(p);
+    pkt.flim = read4(p);
+    pkt.poster.assign(p, data + len);
+    return pkt.version == PROTOCOL_VERSION ? std::optional{pkt} : std::nullopt;
+}
+
 std::optional<list_packet> parse_list(const uint8_t *data, size_t len)
 {
     if (len < LIST_SIZE)

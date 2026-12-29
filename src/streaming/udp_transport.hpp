@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -45,7 +46,7 @@ class udp_transport final : public transport
     // --- Server-side handshake ---
 
     /// The flims to offer. Whoever asks gets the list, even while another client plays.
-    void set_catalogue(std::vector<flim_entry> flims);
+    void set_catalogue(std::vector<flim_entry> flims, std::map<uint32_t, std::vector<uint8_t>> posters = {});
 
     /// Wait for a HELLO, and store the client address. Anything else is ignored.
     /// Can be called again after a session, for the next client.

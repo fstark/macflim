@@ -55,7 +55,7 @@ On the computer. Leave it running: it serves one Mac after the other, and shows 
 
 Open TeleFlim on the Mac, type the address, and Return. It plays one minute. Take a photo of the last screen. A click then shows the list of flims: Return plays again, and ⌘Q quits.
 
-With several flims, or a folder, TeleFlim starts with the list: `./flimstreamer sweet.flim se30.flim`. Choose with the arrows and Return, or with a click. Typing digits there changes the address of the server.
+With several flims, or a folder, TeleFlim starts with the list: `./flimstreamer sweet.flim se30.flim`. Choose with the arrows and Return, or with a click, then a second one to play. Typing digits there changes the address of the server.
 
 TeleFlim and `flimstreamer` must come from the same version of macflim: if TeleFlim doesn't find the server, make the disk again.
 

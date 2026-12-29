@@ -349,7 +349,8 @@ TEST_CASE("udp_transport — the same client chooses another flim, and anybody c
     std::vector<flim_entry> flims;
     for (uint32_t i = 0; i < 40; ++i)
         flims.push_back({.id = i + 1, .title = "flim"});
-    tp.set_catalogue(flims);
+    const std::vector<uint8_t> poster(POSTER_SIZE, 0x55);
+    tp.set_catalogue(flims, {{3, poster}});
 
     test_client client(port);
     test_client other(port);
@@ -363,6 +364,24 @@ TEST_CASE("udp_transport — the same client chooses another flim, and anybody c
     REQUIRE(page.has_value());
     CHECK(page->total == 40);
     CHECK(page->flims.size() == MAX_FLIMS_PER_PACKET);
+
+    //  Posters, even while a flim plays
+    other.send_bytes(serialize(poster_packet{.flim = 3}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_FALSE(tp.receive_feedback().has_value());
+    answer = other.recv_bytes();
+    auto image = parse_image(answer.data(), answer.size());
+    REQUIRE(image.has_value());
+    CHECK(image->flim == 3);
+    CHECK(image->poster == poster);
+    other.send_bytes(serialize(poster_packet{.flim = 4}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_FALSE(tp.receive_feedback().has_value());
+    answer = other.recv_bytes();
+    image = parse_image(answer.data(), answer.size());
+    REQUIRE(image.has_value());
+    CHECK(image->flim == 4);
+    CHECK(image->poster.empty());
 
     tp.send_hello_ack({.session = 100});
     client.send_bytes(serialize(feedback_packet{.session = 100}));

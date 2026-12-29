@@ -57,6 +57,29 @@ TEST_CASE("catalogue: titles that an old Mac can show")
     CHECK(title_of(std::string(35, 'x') + ".flim") == std::string(35, 'x'));
 }
 
+TEST_CASE("catalogue: the posters of the flims")
+{
+    test_folder folder;
+    std::vector<uint8_t> info;
+    flim_info{512, 342, false, 60, 60, 1500}.serialize(info);
+    const auto add = [&](const std::string &name, const std::vector<uint8_t> &poster)
+    {
+        flim f;
+        f.add_component(component_type::info, info);
+        f.add_component(component_type::poster, poster);
+        file_handle fh((folder.path / name).string(), "wb");
+        f.write(fh);
+    };
+    add("a.flim", std::vector<uint8_t>(POSTER_SIZE, 0x55));
+    add("b.flim", {});
+    folder.add_flim("c.flim", 60);
+    const auto flims = load_catalogue({folder.path.string()});
+    REQUIRE(flims.size() == 3);
+    CHECK(flims[0].poster == std::vector<uint8_t>(POSTER_SIZE, 0x55));
+    CHECK(flims[1].poster.empty());
+    CHECK(flims[2].poster.empty());
+}
+
 TEST_CASE("catalogue: a folder is sorted by title")
 {
     test_folder folder;

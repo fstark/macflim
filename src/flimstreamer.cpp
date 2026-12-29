@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <format>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -168,16 +169,19 @@ int run_server(const server_config &config)
         std::clog << std::format("Max byterate override: {}\n", config.max_byterate);
     const auto flims = load_catalogue(config.paths);
     std::vector<flim_entry> entries;
+    std::map<uint32_t, std::vector<uint8_t>> posters;
     for (const auto &f : flims)
     {
         const auto seconds = f.entry.ticks / 60;
         std::clog << std::format("{:<{}}  {}:{:02}  {}x{}, byterate {}\n", f.entry.title, MAX_TITLE, seconds / 60,
                                  seconds % 60, f.info.width, f.info.height, f.info.byterate);
         entries.push_back(f.entry);
+        if (!f.poster.empty())
+            posters[f.entry.id] = f.poster;
     }
 
     const auto tp = std::make_shared<udp_transport>(config.port);
-    tp->set_catalogue(std::move(entries));
+    tp->set_catalogue(std::move(entries), std::move(posters));
     std::clog << std::format("Listening on UDP port {}. Ctrl-C to stop\n", config.port);
     while (g_running)
     {

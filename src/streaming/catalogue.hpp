@@ -18,7 +18,8 @@ struct served_flim
 {
     std::string path;
     flim_info info;
-    flim_entry entry; // What the client sees
+    flim_entry entry;            // What the client sees
+    std::vector<uint8_t> poster; // POSTER_SIZE bytes, or none
 };
 
 /// The title of a file, for an old Mac: its name without folder and extension, '_' as spaces, without
