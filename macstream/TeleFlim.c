@@ -230,7 +230,8 @@ static short OpenIPP()
 }
 
 	/* Doesn't wait. If all the packets before are still there, this one isn't sent */
-static void Send( Ptr data, short length )
+	/* FALSE if too many are on their way */
+static Boolean Send( Ptr data, short length )
 {
 	static UDPWds wds[kSends];
 	static char copies[kSends][sizeof(Feedback)];
@@ -238,7 +239,7 @@ static void Send( Ptr data, short length )
 	short i;
 
 	for (i = 0; i < kSends && sends[i].ioResult > 0; i++) ;
-	if (i == kSends) return;
+	if (i == kSends) return FALSE;
 	BlockMove( data, copies[i], (long)length );
 	wds[i].length = length;
 	wds[i].ptr = copies[i];
@@ -250,6 +251,7 @@ static void Send( Ptr data, short length )
 	pb->u.send.wds = (Ptr)&wds[i];
 	pb->u.send.checkSum = 1;
 	UDPCallAsync( pb );
+	return TRUE;
 }
 
 static void StartReading( UDPParam *pb )
@@ -1114,13 +1116,8 @@ static void Summary()
 /* ------------------------------------------------------------ The list */
 
 static Flim *flims;
-static short flimCount, chosen, firstShown;
+static short flimCount, chosen;
 
-#define kListTop 60
-#define kListWidth 440				/* at most */
-#define kMargin 24
-#define kRow 18
-static short listLeft, listWidth;	/* the poster is on the right */
 #define kQuit (-1)
 
 static void SendList()
@@ -1173,213 +1170,238 @@ static Boolean GetList( Boolean show )
 	return TRUE;
 }
 
-static short RowsShown()
+/* ------------------------------------------------------------ The posters, in a grid */
+
+#define kCellHeight 104				/* a poster, its frame and its title */
+#define kMinCellWidth (kPosterWidth + 24)
+#define kFooter 24					/* height of the line about the chosen flim */
+#define kPosterRequests 3			/* on their way at the same time */
+#define kPosterAgain 30				/* ticks before we ask again */
+
+static short columns, rows;			/* that the screen can show */
+static short cellWidth, gridTop;
+static short firstRow;				/* on the screen */
+static Boolean posterDrawn[kMaxFlims];
+static long posterAgain[kMaxFlims];	/* when to ask for it (again) */
+
+static void MeasureGrid()
 {
-	short rows = (screen.bounds.bottom - kListTop - 40)/kRow;
-	return rows < flimCount ? rows : flimCount;
+	columns = screen.bounds.right/kMinCellWidth;
+	rows = (screen.bounds.bottom - kFooter)/kCellHeight;
+	cellWidth = screen.bounds.right/columns;
+	gridTop = (screen.bounds.bottom - kFooter - rows*kCellHeight)/2;
 }
 
-static void RowRect( short flim, Rect *r )
+static Boolean IsShown( short flim )
 {
-	r->left = listLeft;
-	r->right = listLeft + listWidth;
-	r->top = kListTop + (flim - firstShown)*kRow;
-	r->bottom = r->top + kRow;
+	return flim < flimCount && flim >= firstRow*columns && flim < (firstRow + rows)*columns;
 }
 
-static void InvertChosen()
+static void PosterRect( short flim, Rect *r )
 {
-	Rect r;
-	RowRect( chosen, &r );
-	InvertRect( &r );
-}
-
-static void DrawRow( short flim )
-{
-	long seconds = flims[flim].ticks/60;
-	Rect r;
-	RowRect( flim, &r );
-	PaintRect( &r );
-	MoveTo( r.left + 8, r.bottom - 5 );
-	DrawString( flims[flim].title );
-	length = 0;
-	AddNumber( seconds/60 );
-	Add( seconds%60 < 10 ? "\p:0" : "\p:" );
-	AddNumber( seconds%60 );
-	r.left = r.right - 16 - StringWidth( text );
-	PaintRect( &r );				/* a long title stops there */
-	MoveTo( r.left + 8, r.bottom - 5 );
-	DrawString( text );
-}
-
-/* ------------------------------------------------------------ The poster of the chosen flim */
-
-#define kPosterWait 20				/* ticks: then we remove the one of another flim */
-
-static short posterOf;				/* the flim that it shows, or -1 */
-static Boolean posterEmpty;
-static long posterChosen, posterNext;	/* since when we want it, and when to ask (again) */
-
-static void PosterRect( Rect *r )
-{
-	r->left = listLeft + listWidth + kMargin;
-	r->top = kListTop;
+	r->left = (flim % columns)*cellWidth + (cellWidth - kPosterWidth)/2;
 	r->right = r->left + kPosterWidth;
+	r->top = gridTop + (flim/columns - firstRow)*kCellHeight + 4;
 	r->bottom = r->top + kPosterHeight;
 }
 
-static void ErasePoster()
+	/* The part of the title that fits, in small letters */
+static void DrawCell( short flim )
+{
+	StringPtr title = flims[flim].title;
+	short width, count, dots;
+	Rect r;
+
+	posterDrawn[flim] = FALSE;
+	posterAgain[flim] = 0;
+	PosterRect( flim, &r );
+	InsetRect( &r, -1, -1 );
+	PenMode( patBic );				/* white */
+	FrameRect( &r );
+	PenNormal();
+
+	TextFont( geneva );
+	TextSize( 9 );
+	MoveTo( r.left + 1, r.bottom + 11 );
+	if (StringWidth( title ) <= kPosterWidth) DrawString( title );
+	else
+	{
+		dots = CharWidth( '\311' );
+		for (count = 0, width = dots; count < title[0]; count++)
+			if ((width += CharWidth( title[count+1] )) > kPosterWidth) break;
+		DrawText( title, 1, count );
+		DrawChar( '\311' );
+	}
+	TextFont( 0 );
+	TextSize( 0 );
+}
+
+static void FrameChosen( short mode )
 {
 	Rect r;
-	if (posterEmpty) return;
-	PosterRect( &r );
-	PaintRect( &r );
-	posterEmpty = TRUE;
+	PosterRect( chosen, &r );
+	InsetRect( &r, -4, -4 );
+	PenSize( 3, 3 );
+	PenMode( mode );
+	FrameRect( &r );
+	PenNormal();
 }
 
-static void WantPoster()
+	/* About the chosen flim, at the bottom */
+static void ShowFooter()
 {
-	posterOf = -1;
-	posterChosen = posterNext = TickCount();
+	long seconds = flims[chosen].ticks/60;
+	StringPtr help = "\pReturn plays, \021Q quits";
+	Rect r = screen.bounds;
+
+	r.top = r.bottom - kFooter;
+	PaintRect( &r );
+	length = 0;
+	if (flimCount > rows*columns)
+	{
+		AddNumber( chosen + 1 ); Add( "\p/" );
+		AddNumber( flimCount ); Add( "\p  " );
+	}
+	Add( flims[chosen].title );
+	Add( "\p  " );
+	AddNumber( seconds/60 );
+	Add( seconds%60 < 10 ? "\p:0" : "\p:" );
+	AddNumber( seconds%60 );
+	MoveTo( (cellWidth - kPosterWidth)/2, r.bottom - 8 );
+	DrawString( text );
+	r.left = r.right - (cellWidth - kPosterWidth)/2 - StringWidth( help );
+	MoveTo( r.left, r.bottom - 8 );
+	r.left -= 12;
+	PaintRect( &r );				/* a long title stops there */
+	DrawString( help );
 }
 
-	/* To call often, while we show the list */
-static void UpdatePoster()
+static void ShowGrid()
+{
+	short i;
+	PaintRect( &window->portRect );
+	for (i = firstRow*columns; IsShown( i ); i++) DrawCell( i );
+	FrameChosen( patBic );
+	ShowFooter();
+}
+
+static void Choose( short flim )
+{
+	short i, row = flim/columns;
+	if (flim < 0 || flim >= flimCount || flim == chosen) return;
+	FrameChosen( patCopy );			/* black */
+	chosen = flim;
+	if (row < firstRow || row >= firstRow + rows)	/* by one row: the posters that stay needn't come again */
+	{
+		RgnHandle uncovered = NewRgn();
+		Boolean up = row < firstRow;
+		Rect all = screen.bounds;
+		all.top = gridTop;
+		all.bottom = gridTop + rows*kCellHeight;
+		ScrollRect( &all, 0, up ? kCellHeight : -kCellHeight, uncovered );
+		PaintRgn( uncovered );
+		DisposeRgn( uncovered );
+		firstRow = up ? row : row - rows + 1;
+		for (i = row*columns; i < (row + 1)*columns && i < flimCount; i++) DrawCell( i );
+	}
+	FrameChosen( patBic );
+	ShowFooter();
+}
+
+	/* Asks for the posters that we don't have, and draws those that come. To call often */
+static void UpdatePosters()
 {
 	long now = TickCount();
-	short size;
+	short i, first = firstRow*columns, coming = 0, size;
 	Ptr p;
 
-	if (posterOf != chosen)
+	for (i = first; IsShown( i ); i++)
+		if (!posterDrawn[i] && posterAgain[i] > now) coming++;
+	for (i = first; IsShown( i ) && coming < kPosterRequests; i++)
 	{
-		if (now - posterChosen > kPosterWait) ErasePoster();
-		if (now >= posterNext)
-		{
-			static Poster request;
-			request.magic = kMagicPoster;
-			request.version = kVersion;
-			request.flim = flims[chosen].id;
-			Send( (Ptr)&request, sizeof(request) );
-			posterNext = now + kHelloEvery;
-		}
+		Poster request;
+		if (posterDrawn[i] || posterAgain[i] > now) continue;
+		request.magic = kMagicPoster;
+		request.version = kVersion;
+		request.zero = 0;
+		request.flim = flims[i].id;
+		if (!Send( (Ptr)&request, sizeof(request) )) break;
+		posterAgain[i] = now + kPosterAgain;
+		coming++;
 	}
+
 	while (p = NextPacket( &size ))
 	{
 		Poster *answer = (Poster *)p;
-		if (posterOf != chosen && size >= sizeof(Poster) && answer->magic == kMagicImage
-			&& answer->version == kVersion && answer->flim == flims[chosen].id)
+		if (size >= sizeof(Poster) && answer->magic == kMagicImage && answer->version == kVersion)
 		{
-			if (size >= sizeof(Poster) + kPosterSize)
+			for (i = first; IsShown( i ) && flims[i].id != answer->flim; i++) ;
+			if (IsShown( i ) && !posterDrawn[i])
 			{
-				BitMap image;
-				Rect r;
-				image.baseAddr = p + sizeof(Poster);
-				image.rowBytes = kPosterRow;
-				SetRect( &image.bounds, 0, 0, kPosterWidth, kPosterHeight );
-				PosterRect( &r );
-				CopyBits( &image, &window->portBits, &image.bounds, &r, srcCopy, 0L );
-				posterEmpty = FALSE;
+				if (size >= sizeof(Poster) + kPosterSize)
+				{
+					BitMap image;
+					Rect r;
+					image.baseAddr = p + sizeof(Poster);
+					image.rowBytes = kPosterRow;
+					SetRect( &image.bounds, 0, 0, kPosterWidth, kPosterHeight );
+					PosterRect( i, &r );
+					CopyBits( &image, &window->portBits, &image.bounds, &r, srcCopy, 0L );
+				}
+				posterDrawn[i] = TRUE;	/* or this flim has none */
 			}
-			else ErasePoster();
-			posterOf = chosen;
 		}
 		DonePacket( p );
 	}
 }
 
-static void ShowList()
+	/* The flim at this place, or -1 */
+static short FlimAt( Point point )
 {
-	short i, rows = RowsShown();
-	Rect frame;
-
-	listWidth = screen.bounds.right - 3*kMargin - kPosterWidth;
-	if (listWidth > kListWidth) listWidth = kListWidth;
-	listLeft = (screen.bounds.right - listWidth - kMargin - kPosterWidth)/2;
-
-	PaintRect( &window->portRect );
-	PosterRect( &frame );
-	InsetRect( &frame, -3, -3 );
-	PenMode( patBic );				/* white */
-	FrameRect( &frame );
-	PenNormal();
-	posterEmpty = TRUE;
-	WantPoster();
-
-	MoveTo( (screen.bounds.right - StringWidth( "\pTeleFlim" ))/2, 36 );
-	DrawString( "\pTeleFlim" );
-	for (i = firstShown; i < firstShown + rows; i++) DrawRow( i );
-		/* The rest is above or below */
-	length = 0;
-	if (rows < flimCount)
+	short i;
+	Rect r;
+	for (i = firstRow*columns; IsShown( i ); i++)
 	{
-		AddNumber( flimCount );
-		Add( "\p flims.  " );
+		PosterRect( i, &r );
+		r.bottom += kCellHeight - kPosterHeight - 4;	/* the title too */
+		if (PtInRect( point, &r )) return i;
 	}
-	Add( "\pArrows and Return, or two clicks.  \021Q to quit" );
-	MoveTo( (screen.bounds.right - StringWidth( text ))/2, screen.bounds.bottom - 14 );
-	DrawString( text );
-	InvertChosen();
-}
-
-static void Choose( short flim )
-{
-	short rows = RowsShown();
-	if (flim < 0) flim = 0;
-	if (flim >= flimCount) flim = flimCount - 1;
-	if (flim == chosen) return;
-	InvertChosen();
-	chosen = flim;
-	WantPoster();
-	if (flim < firstShown || flim >= firstShown + rows)		/* by one row: drawing all of them takes a Plus one second */
-	{
-		RgnHandle uncovered = NewRgn();
-		Rect all, r;
-		RowRect( firstShown, &all );
-		RowRect( firstShown + rows - 1, &r );
-		all.bottom = r.bottom;
-		ScrollRect( &all, 0, flim < firstShown ? kRow : -kRow, uncovered );
-		DisposeRgn( uncovered );
-		firstShown = flim < firstShown ? flim : flim - rows + 1;
-		DrawRow( flim );
-	}
-	InvertChosen();
+	return -1;
 }
 
 	/* The number of the flim to play, or kQuit */
 static short AskFlim( Boolean first )
 {
-	short i;
-	Rect r;
+	short i, last;
 
 	if (!GetList( first )) return kQuit;
 	if (first && flimCount == 1) return 0;
+	MeasureGrid();
 	for (;;)
 	{
 			/* The server may have fewer flims than the last time */
 		if (chosen >= flimCount) chosen = flimCount - 1;
-		if (firstShown > chosen || chosen >= firstShown + RowsShown()) firstShown = chosen;
-		if (firstShown > flimCount - RowsShown()) firstShown = flimCount - RowsShown();
-		ShowList();
+		last = (flimCount - 1)/columns;
+		if (firstRow > last - rows + 1) firstRow = last - rows + 1;
+		if (firstRow < 0) firstRow = 0;
+		if (chosen/columns < firstRow || chosen/columns >= firstRow + rows) firstRow = chosen/columns;
+		ShowGrid();
 		for (;;)
 		{
-			UpdatePoster();
+			UpdatePosters();
 			if (ShareTime()) continue;
-			if (clicked)				/* the first one chooses, the second one plays */
+			if (clicked)			/* the first one chooses, the second one plays */
 			{
-				PosterRect( &r );
-				if (PtInRect( where, &r )) return chosen;
-				for (i = firstShown; i < firstShown + RowsShown(); i++)
-				{
-					RowRect( i, &r );
-					if (!PtInRect( where, &r )) continue;
-					if (i == chosen) return i;
-					Choose( i );
-					break;
-				}
+				i = FlimAt( where );
+				if (i == chosen) return i;
+				Choose( i );
 			}
 			else if (!typed) return kQuit;		/* with the command key */
-			else if (typed == 30) Choose( chosen - 1 );
-			else if (typed == 31) Choose( chosen + 1 );
+			else if (typed == 28) Choose( chosen - 1 );
+			else if (typed == 29) Choose( chosen + 1 );
+			else if (typed == 30) Choose( chosen - columns );
+			else if (typed == 31)	/* the last row may be shorter */
+				Choose( chosen + columns < flimCount || chosen/columns == last ? chosen + columns : flimCount - 1 );
 			else if (typed == '\r' || typed == 3) return chosen;
 			else if (typed >= '0' && typed <= '9') break;
 		}

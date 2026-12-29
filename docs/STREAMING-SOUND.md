@@ -114,7 +114,7 @@ The tick is `0xFFFFFFFF` when the user has stopped the flim: the server can then
 
 The title is the name of the file. The id comes from that name too, so it stays the same when other flims are added. HELLO has the id of the flim to play, or 0 for the first one. The server gives the list to anyone, even while it plays a flim to another Mac.
 
-**The posters.** Each flim has one, of 128x86 pixels, that `flimmaker --poster` chooses. It is 1376 bytes, so it fits in one packet. The Mac asks for the one of the flim that is selected, and only for this one:
+**The posters.** Each flim has one, of 128x86 pixels, that `flimmaker --poster` chooses. It is 1376 bytes, so it fits in one packet. The Mac shows them in a grid: 3 rows of 3 on a 512x342 screen, 4 of 4 on a 640x480 one. It asks for those that are on the screen, three at a time, and again after half a second if nothing comes. The emulated SE shows the first nine in less than half a second:
 
 | Bytes | From the Mac | From the server |
 |---|---|---|
@@ -205,7 +205,7 @@ The first versions of TeleFlim and NetSpeed showed too much, by up to 24% on an 
 | 3 | **Done.** Sending again, 3 or 4 times in half a second, without lowering the byte rate when the losses are repaired | Hold a key to lose packets: nothing happens |
 | 4 | **Done.** More than one packet per tick on average: a Mac II asks for 2000 bytes per tick, instead of 1456 | Better `se30` flims |
 | 5 | **Done.** Fewer packets: the sound of several ticks in one. It saves 7% of an SE | Nothing, but real Macs need it more |
-| | **Done.** A list of flims, with their posters | Choose what to watch |
+| | **Done.** A grid of flims, with their posters | Choose what to watch |
 | 6 | Urgent repairs, a delay that adapts | A long delay, without its bad side |
 
 ## To check early
