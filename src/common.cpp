@@ -193,4 +193,22 @@ void delete_files_of_pattern(const std::string &pattern)
     std::clog << std::format("{} files deleted\n", i);
 }
 
+char32_t next_utf8_character(std::string_view &s)
+{
+    const auto first = static_cast<uint8_t>(s.front());
+    s.remove_prefix(1);
+    if (first < 0x80)
+        return first;
+    const int more = first >= 0xF0 ? 3 : first >= 0xE0 ? 2 : first >= 0xC0 ? 1 : 0;
+    char32_t c = first & (0x3F >> more);
+    for (int i = 0; i < more; ++i)
+    {
+        if (s.empty() || (s.front() & 0xC0) != 0x80)
+            return 0xFFFD;
+        c = c << 6 | (s.front() & 0x3F);
+        s.remove_prefix(1);
+    }
+    return more == 0 ? 0xFFFD : c;
+}
+
 } // namespace macflim

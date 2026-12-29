@@ -4,6 +4,7 @@
 #include "profile.hpp"
 #include "reader.hpp"
 #include "subtitles.hpp"
+#include "tags.hpp"
 #include "writer.hpp"
 
 #include <functional>
@@ -40,6 +41,7 @@ class flimencoder
 
     std::string comment_;
     double seek_interval_ = 0; //  Seconds between seek points, 0 for none
+    flim_tags tags_;
 
     std::string watermark_;
 
@@ -69,6 +71,7 @@ class flimencoder
     void set_poster_ts(double poster_ts);
     void set_subtitles(const std::vector<subtitle> &subtitles);
     void set_seek_interval(double seconds);
+    void set_tags(const std::vector<tag> &tags);
 
     /// open_input opens the video from its start, each time it's called
     void make_flim(const std::string flim_pathname, const std::function<std::unique_ptr<input_reader>()> &open_input,

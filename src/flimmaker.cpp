@@ -275,6 +275,7 @@ int run_main(int argc, char **argv)
         encoder.set_poster_ts(opts.poster_ts);
         encoder.set_subtitles(subs);
         encoder.set_seek_interval(opts.seek_interval);
+        encoder.set_tags(opts.tags);
 
         encoder.make_flim(opts.flim_file, open_input, std::move(audio_samples), w);
 

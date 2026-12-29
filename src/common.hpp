@@ -70,4 +70,7 @@ void delete_files_of_pattern(const std::string &pattern);
 /// Supports %d, %Nd (where N is width), %0Nd (zero-padded)
 std::string simplesprintf(const std::string &format, int v);
 
+/// The next character of an UTF-8 string, that loses it. 0xFFFD if it isn't UTF-8
+char32_t next_utf8_character(std::string_view &s);
+
 } // namespace macflim

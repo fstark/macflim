@@ -79,6 +79,33 @@ Unpacked, a seek point is video data as a frame holds it: a z32 codec header (`0
 
 On Sweet Dreams (`samples/`), seek points every 2 seconds cost 1% of the movie at `plus`, 0.6% at `se`, 0.1% at `se30` and 5% at `512k` (silent, so a small movie). The static parts of the screen are in every seek point: packing makes them about ten times smaller.
 
+### 0x06: tags
+
+Says what the flim is: its title, its artist... Players can show it, and `flimstreamer` uses the title in its list. It is UTF-8 text, with one tag per line:
+
+    artist: Eurythmics
+    title: Sweet Dreams (Are Made of This)
+    album: Sweet Dreams (Are Made of This)
+    label: RCA
+    year: 1983
+
+- **A name** has lowercase letters, digits and `-`, and starts with a letter. Then come a colon and a space.
+- **A value** is the rest of the line. It can contain colons, but no control characters.
+- **Lines end with a line feed (0x0a).** Readers ignore empty lines (there may be one at the end, as components have an even size), and lines without a colon.
+- **The same name can come several times**, the most important first: a movie has several `actor` lines.
+- **Any name is valid.** Readers ignore the ones they don't know, so new names don't change the format.
+- **At most 32000 bytes**, so that a Mac can read it in one block. A Mac also has to convert the accents to its own character set.
+
+Names to use when they fit, so that everyone uses the same:
+
+| | |
+|---|---|
+| Everything | `title`, `year`, `genre`, `summary` |
+| Music videos | `artist`, `album`, `label` |
+| Movies | `director`, `actor`, `rating` |
+
+`flimmaker` writes them with `--tag NAME=VALUE`, when encoding or on an existing flim.
+
 ## Definitions
 
 **Tick**: 1/60th of a second. 370 bytes of 8-bit unsigned audio per tick (≈22050 Hz).

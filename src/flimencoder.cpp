@@ -51,6 +51,10 @@ void flimencoder::set_comment(const std::string &comment)
 {
     comment_ = comment;
 }
+void flimencoder::set_tags(const std::vector<tag> &tags)
+{
+    tags_.set(tags);
+}
 void flimencoder::set_cover(size_t cover_begin, size_t cover_end)
 {
     cover_begin_ = cover_begin;
@@ -207,6 +211,9 @@ void flimencoder::write_flim_file(const std::string &pathname, const std::vector
         ef.set_component(component_type::seek, data);
         std::clog << std::format("{} seek points: {} bytes\n", seek_frames.size(), data.size());
     }
+
+    if (!tags_.all().empty())
+        ef.set_component(component_type::tags, tags_.serialize());
 
     file_handle movie_file(pathname, "wb");
     ef.write(movie_file);

@@ -167,7 +167,8 @@ def main():
         # The flim: silent, so the player uses the VBL playback (sound is broken in maxivmac)
         flim = os.path.join(work, "test.flim")
         run([FLIMMAKER, os.path.join(REPO, "tests", "test_01.mp4"), "--profile", PROFILE, "--silent", "true",
-             "--initial-frame", INITIAL_FRAME, "--seek", "2", "--flim", flim])
+             "--initial-frame", INITIAL_FRAME, "--seek", "2", "--flim", flim,
+             "--tag", "title=A component the player ignores"])
         steps, current = STEPS, (0, 0)
         if LAST_FRAME:
             steps, current = LAST_FRAME_STEPS, lengthen_last_frame(flim)

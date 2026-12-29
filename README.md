@@ -290,6 +290,18 @@ If true (the default), the first image of the flim is stored in full, and the fl
 
 The ``optional`` mode of 2.1.0 was removed: it encoded from a black screen while the player started from the initial frame, leaving wrong pixels on screen. Flims made with flimmaker 2.1.0's default settings should be re-encoded.
 
+### --tag **name=value**
+
+Says what the flim is. Use it once for each piece of information:
+
+    flimmaker sweet-dreams.mp4 --tag artist=Eurythmics --tag "title=Sweet Dreams" --tag year=1983
+
+The usual names are ``title``, ``artist``, ``album``, ``label``, ``year``, ``director``, ``actor``, ``genre`` and ``summary``, but any name works. A name can be used several times, for instance for the actors of a movie.
+
+It also works on a flim that you already have. The values you give replace the ones that name had, and an empty value removes them:
+
+    flimmaker sweet-dreams.flim --tag label=RCA --tag year=
+
 ## Inspecting a flim
 
 ``flimmaker FILE.flim`` displays the content of a flim: its components and their sizes, and whether it is a loop point. Options:

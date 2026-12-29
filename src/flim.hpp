@@ -26,7 +26,8 @@ enum class component_type : uint16_t
     toc = 2,
     poster = 3,
     initial = 4,
-    seek = 5
+    seek = 5,
+    tags = 6
 };
 
 //  --- Initial frame component: 2-byte type field ---
@@ -49,7 +50,7 @@ struct component_entry
 
     [[nodiscard]] const char *type_name() const
     {
-        static constexpr const char *names[] = {"info", "movie", "toc", "poster", "initial", "seek"};
+        static constexpr const char *names[] = {"info", "movie", "toc", "poster", "initial", "seek", "tags"};
         return type < std::size(names) ? names[type] : "unknown";
     }
 };

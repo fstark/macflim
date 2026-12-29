@@ -8,6 +8,7 @@
 #include "flim.hpp"
 #include "flim_reader.hpp"
 #include "seek.hpp"
+#include "tags.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -55,6 +56,14 @@ static void print_summary(const flim &fl)
         for (auto &p : points)
             largest = std::max(largest, p.video.size());
         std::cout << std::format("\nSeek points: {}, largest {} bytes unpacked\n", points.size(), largest);
+    }
+
+    if (auto *data = fl.find_component_data(component_type::tags))
+    {
+        const flim_tags tags(*data);
+        std::cout << "\nTags:\n";
+        for (const auto &[name, value] : tags.all())
+            std::cout << std::format("  {}: {}\n", name, value);
     }
 }
 
@@ -439,8 +448,20 @@ static void set_loop_point(flim &fl, const std::string &path, bool loop_point)
     std::clog << std::format("Initial frame {} as loop point\n", loop_point ? "marked" : "unmarked");
 }
 
+static void set_tags(flim &fl, const std::string &path, const std::vector<tag> &changes)
+{
+    auto *data = fl.find_component_data(component_type::tags);
+    flim_tags tags = data ? flim_tags(*data) : flim_tags();
+    tags.set(changes);
+    if (!data && tags.all().empty())
+        return;
+    fl.set_component(component_type::tags, tags.serialize());
+    write_in_place(fl, path);
+}
+
 struct flimutil_options
 {
+    std::vector<tag> tags;
     bool show_info = false;
     bool show_toc = false;
     std::string poster_outpath;
@@ -504,6 +525,8 @@ static const std::unordered_map<std::string_view, flimutil_flag_handler> &flimut
                  throw config_error("Give a single interval", "--add-seek");
              opts.add_seek = seconds[0];
          }},
+        {"--tag",
+         [](arg_iterator &args, flimutil_options &opts) { opts.tags.push_back(parse_tag(args.next_value())); }},
         {"--seek-placement",
          [](arg_iterator &args, flimutil_options &opts) { opts.placement = parse_placement(args.next_value()); }},
         {"--screen",
@@ -573,6 +596,9 @@ int flimutil_main(int argc, char **argv)
             set_loop_point(fl, path, *opts.set_loop);
         if (opts.add_seek)
             add_seek_points(fl, path, *opts.add_seek, opts.placement);
+
+        if (!opts.tags.empty())
+            set_tags(fl, path, opts.tags);
 
         print_summary(fl);
         execute_flimutil_options(fl, opts);

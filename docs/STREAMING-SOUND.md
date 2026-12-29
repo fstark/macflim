@@ -112,7 +112,7 @@ The tick is `0xFFFFFFFF` when the user has stopped the flim: the server can then
 | 2 | how many in this packet: 30 at most | |
 | 48 per flim | id (4), ticks (4), width (2), height (2), title (1 + 35, a Pascal string) | |
 
-The title is the name of the file. The id comes from that name too, so it stays the same when other flims are added. HELLO has the id of the flim to play, or 0 for the first one. The server gives the list to anyone, even while it plays a flim to another Mac.
+The title is the `title` tag of the flim (see [FORMAT.md](FORMAT.md)), or the name of the file if it has none. The id comes from the name of the file, so it stays the same when other flims are added. HELLO has the id of the flim to play, or 0 for the first one. The server gives the list to anyone, even while it plays a flim to another Mac.
 
 **The posters.** Each flim has one, of 128x86 pixels, that `flimmaker --poster` chooses. It is 1376 bytes, so it fits in one packet. The Mac shows them in a grid: 3 rows of 3 on a 512x342 screen, 4 of 4 on a 640x480 one. It asks for those that are on the screen, three at a time, and again after half a second if nothing comes. The emulated SE shows the first nine in less than half a second:
 

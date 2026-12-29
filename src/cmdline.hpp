@@ -2,6 +2,7 @@
 
 #include "common.hpp"
 #include "profile.hpp"
+#include "tags.hpp"
 
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@ struct program_options
     int cover_to = -1;
     double fps = 24.0;
     double seek_interval = 0; //  Seconds between seek points, 0 for none
+    std::vector<tag> tags;
 
     std::string watermark = "";
     bool auto_watermark = false;
