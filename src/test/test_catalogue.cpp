@@ -1,0 +1,106 @@
+#include "../doctest.h"
+
+#include "../file_handle.hpp"
+#include "../flim.hpp"
+#include "../streaming/catalogue.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace macflim
+{
+
+namespace
+{
+
+/// A folder that goes away with the test
+struct test_folder
+{
+    std::filesystem::path path = std::filesystem::temp_directory_path() / "macflim_test_catalogue";
+    test_folder()
+    {
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path);
+    }
+    ~test_folder()
+    {
+        std::filesystem::remove_all(path);
+    }
+    void add_flim(const std::string &name, size_t ticks) const
+    {
+        std::vector<uint8_t> info;
+        flim_info{512, 342, false, ticks, ticks, 1500}.serialize(info);
+        flim f;
+        f.add_component(component_type::info, info);
+        std::filesystem::create_directories((path / name).parent_path());
+        file_handle fh((path / name).string(), "wb");
+        f.write(fh);
+    }
+};
+
+} // namespace
+
+TEST_CASE("catalogue: titles that an old Mac can show")
+{
+    CHECK(title_of("Sweet_Dreams.flim") == "Sweet Dreams");
+    CHECK(title_of("some/folder/a.b.flim") == "a.b");
+    CHECK(title_of("\xC3\x89t\xC3\xA9.flim") == "Ete");   // As most systems write it
+    CHECK(title_of("E\xCC\x81te\xCC\x81.flim") == "Ete"); // As macOS does
+    CHECK(title_of("a\xE2\x82\xAC.flim") == "a?");        // Euro
+    CHECK(title_of("a\xF0\x9F\x8E\xAC"
+                   "b.flim") == "a?b");                // Emoji
+    CHECK(title_of("a\xC3.flim").size() <= MAX_TITLE); // Not UTF-8: anything, but no crash
+    CHECK(title_of(std::string(40, 'x') + ".flim") == std::string(32, 'x') + "...");
+    CHECK(title_of(std::string(35, 'x') + ".flim") == std::string(35, 'x'));
+}
+
+TEST_CASE("catalogue: a folder is sorted by title")
+{
+    test_folder folder;
+    folder.add_flim("a, short.flim", 60);
+    folder.add_flim("a.flim", 60);
+    const auto flims = load_catalogue({folder.path.string()});
+    REQUIRE(flims.size() == 2);
+    CHECK(flims[0].entry.title == "a");
+    CHECK(flims[1].entry.title == "a, short");
+}
+
+TEST_CASE("catalogue: the flims of a folder")
+{
+    test_folder folder;
+    folder.add_flim("b.flim", 600);
+    folder.add_flim("a.FLIM", 1200);
+    folder.add_flim("other/b.flim", 60);
+    std::ofstream(folder.path / "broken.flim") << "not a flim";
+    std::ofstream(folder.path / "._b.flim") << "not a flim";
+    std::ofstream(folder.path / "notes.txt") << "hello";
+
+    const auto flims = load_catalogue({folder.path.string()});
+    REQUIRE(flims.size() == 2);
+    CHECK(flims[0].entry.title == "a");
+    CHECK(flims[0].entry.ticks == 1200);
+    CHECK(flims[1].entry.title == "b");
+    CHECK(flims[1].entry.width == 512);
+    CHECK(flims[1].entry.height == 342);
+    CHECK(flims[1].info.byterate == 1500);
+
+    //  The id doesn't depend on the other flims, and two flims never have the same
+    const auto more = load_catalogue({(folder.path / "b.flim").string(), (folder.path / "other").string()});
+    REQUIRE(more.size() == 2);
+    CHECK(more[0].entry.id == flims[1].entry.id);
+    CHECK(std::set<uint32_t>{0, flims[0].entry.id, flims[1].entry.id, more[1].entry.id}.size() == 4);
+}
+
+TEST_CASE("catalogue: errors")
+{
+    test_folder folder;
+    CHECK_THROWS((void)load_catalogue({folder.path.string()})); // Nothing in it
+    std::ofstream(folder.path / "broken.flim") << "not a flim";
+    CHECK_THROWS((void)load_catalogue({(folder.path / "broken.flim").string()}));
+    CHECK_THROWS((void)load_catalogue({(folder.path / "absent.flim").string()}));
+}
+
+} // namespace macflim

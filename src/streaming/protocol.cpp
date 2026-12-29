@@ -39,6 +39,7 @@ template <typename T> void push_hello_body(std::vector<uint8_t> &buf, const T &p
     buf.insert(buf.end(), p.codecs.begin(), p.codecs.end());
     push_u16(buf, p.delay);
     push_u16(buf, p.session);
+    push_u32(buf, p.flim);
 }
 
 /// Parse the common hello/hello_ack body from wire data at offset 4 (after magic).
@@ -56,6 +57,7 @@ template <typename T> bool parse_hello_body(T &out, const uint8_t *data)
     p += MAX_CODECS;
     out.delay = read2(p);
     out.session = read2(p);
+    out.flim = read4(p);
     return out.version == PROTOCOL_VERSION && out.num_codecs <= MAX_CODECS;
 }
 
@@ -118,6 +120,84 @@ std::vector<uint8_t> serialize(const feedback_packet &p)
 }
 
 // --- Deserialization ---
+
+std::vector<uint8_t> serialize(const list_packet &p)
+{
+    std::vector<uint8_t> buf;
+    buf.reserve(LIST_SIZE);
+    push_u32(buf, MAGIC_LIST);
+    push_u16(buf, p.version);
+    push_u16(buf, p.first);
+    return buf;
+}
+
+std::vector<uint8_t> serialize(const catalogue_packet &p)
+{
+    assert(p.flims.size() <= MAX_FLIMS_PER_PACKET);
+    std::vector<uint8_t> buf;
+    buf.reserve(CATALOGUE_HEADER_SIZE + p.flims.size() * FLIM_ENTRY_SIZE);
+    push_u32(buf, MAGIC_CATALOGUE);
+    push_u16(buf, p.version);
+    push_u16(buf, p.total);
+    push_u16(buf, p.first);
+    push_u16(buf, static_cast<uint16_t>(p.flims.size()));
+    for (const auto &f : p.flims)
+    {
+        push_u32(buf, f.id);
+        push_u32(buf, f.ticks);
+        push_u16(buf, f.width);
+        push_u16(buf, f.height);
+        const auto title = f.title.substr(0, MAX_TITLE);
+        buf.push_back(static_cast<uint8_t>(title.size()));
+        buf.insert(buf.end(), title.begin(), title.end());
+        buf.insert(buf.end(), MAX_TITLE - title.size(), 0);
+    }
+    return buf;
+}
+
+std::optional<list_packet> parse_list(const uint8_t *data, size_t len)
+{
+    if (len < LIST_SIZE)
+        return std::nullopt;
+    const uint8_t *p = data;
+    if (read4(p) != MAGIC_LIST)
+        return std::nullopt;
+    list_packet pkt;
+    pkt.version = read2(p);
+    pkt.first = read2(p);
+    return pkt.version == PROTOCOL_VERSION ? std::optional{pkt} : std::nullopt;
+}
+
+std::optional<catalogue_packet> parse_catalogue(const uint8_t *data, size_t len)
+{
+    if (len < CATALOGUE_HEADER_SIZE)
+        return std::nullopt;
+    const uint8_t *p = data;
+    if (read4(p) != MAGIC_CATALOGUE)
+        return std::nullopt;
+    catalogue_packet pkt;
+    pkt.version = read2(p);
+    pkt.total = read2(p);
+    pkt.first = read2(p);
+    const size_t count = read2(p);
+    if (pkt.version != PROTOCOL_VERSION || len < CATALOGUE_HEADER_SIZE + count * FLIM_ENTRY_SIZE)
+        return std::nullopt;
+    for (size_t i = 0; i < count; ++i)
+    {
+        flim_entry f;
+        f.id = read4(p);
+        f.ticks = read4(p);
+        f.width = read2(p);
+        f.height = read2(p);
+        const size_t length = *p++;
+        if (length > MAX_TITLE)
+            return std::nullopt;
+        f.title.assign(p, p + length);
+        p += MAX_TITLE;
+        pkt.flims.push_back(std::move(f));
+    }
+    return pkt;
+}
 
 std::optional<uint32_t> peek_magic(const uint8_t *data, size_t len)
 {

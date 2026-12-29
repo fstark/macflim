@@ -11,7 +11,25 @@
 ///
 /// Wire layout (offsets in bytes):
 ///
-///   HELLO (client → server) — 26 bytes, fixed:
+///   LIST (client → server) — 8 bytes: which flims do you have?
+///     0: magic    "FLML"  (uint32)
+///     4: version          (uint16)
+///     6: first            (uint16, 0 for the first page, then how many we know)
+///
+///   CATALOGUE (server → client) — 12-byte header + 48 bytes per flim, 30 at most:
+///     0: magic    "FLMC"  (uint32)
+///     4: version          (uint16)
+///     6: total            (uint16, how many flims the server has)
+///     8: first            (uint16, as asked)
+///    10: count            (uint16, in this packet)
+///    12: for each flim:
+///         0: id           (uint32, never 0)
+///         4: ticks        (uint32, how long it is)
+///         8: width        (uint16)
+///        10: height       (uint16)
+///        12: title        (length + 35 characters, a string for the Toolbox)
+///
+///   HELLO (client → server) — 30 bytes, fixed:
 ///     0: magic    "FLMS"  (uint32)
 ///     4: version          (uint16)
 ///     6: width            (uint16)
@@ -21,7 +39,8 @@
 ///    13: num_codecs       (uint8, max 8)
 ///    14: codecs[8]        (uint8 × 8, zero-padded)
 ///    22: delay            (uint16, ticks that the client keeps in reserve)
-///    24: session          (uint16, 0)
+///    24: session          (uint16, chosen by the client: another one each time it wants to play)
+///    26: flim             (uint32, id of the flim, or 0 for the first one)
 ///
 ///   HELLO_ACK (server → client) — same layout, magic "FLMA", with the number of the session
 ///
@@ -42,7 +61,7 @@
 ///     0: magic    "FLMR"  (uint32)
 ///     4: session          (uint16)
 ///     6: room             (uint16, how many packets after last_seq the client can hold)
-///     8: tick             (uint32, being played. 0 before the start)
+///     8: tick             (uint32, being played. 0 before the start, 0xFFFFFFFF if the user stopped)
 ///    12: last_seq         (uint32, highest packet received)
 ///    16: history[32]      (256 bits, bit 0 of byte 0 = last_seq, bit 1 = last_seq - 1...)
 ///
@@ -54,6 +73,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace macflim
@@ -65,8 +85,10 @@ constexpr uint32_t MAGIC_HELLO = 0x464C4D53;     // "FLMS"
 constexpr uint32_t MAGIC_HELLO_ACK = 0x464C4D41; // "FLMA"
 constexpr uint32_t MAGIC_DATA = 0x464C4D44;      // "FLMD"
 constexpr uint32_t MAGIC_FEEDBACK = 0x464C4D52;  // "FLMR"
+constexpr uint32_t MAGIC_LIST = 0x464C4D4C;      // "FLML"
+constexpr uint32_t MAGIC_CATALOGUE = 0x464C4D43; // "FLMC"
 
-constexpr uint16_t PROTOCOL_VERSION = 3;
+constexpr uint16_t PROTOCOL_VERSION = 4;
 
 constexpr size_t MAX_CODECS = 8;
 constexpr size_t HISTORY_BYTES = 32; // 256 bits of packet history
@@ -74,10 +96,13 @@ constexpr size_t HISTORY_BITS = HISTORY_BYTES * 8;
 
 // --- Fixed packet sizes ---
 
-constexpr size_t HELLO_SIZE = 26;
-constexpr size_t HELLO_ACK_SIZE = 26;
+constexpr size_t HELLO_SIZE = 30;
+constexpr size_t HELLO_ACK_SIZE = 30;
 constexpr size_t DATA_HEADER_SIZE = 16;
 constexpr size_t FEEDBACK_SIZE = 48;
+constexpr size_t LIST_SIZE = 8;
+constexpr size_t CATALOGUE_HEADER_SIZE = 12;
+constexpr size_t FLIM_ENTRY_SIZE = 48;
 
 /// Largest UDP payload that Ethernet carries in one packet
 constexpr size_t MAX_PACKET_SIZE = 1472;
@@ -90,6 +115,12 @@ constexpr size_t SOUND_BLOCK_SIZE = SOUND_HEADER_SIZE + TICK_SAMPLES;
 constexpr size_t MAX_SOUND_TICKS = 3;
 
 constexpr size_t MAX_VIDEO_SIZE = MAX_PACKET_SIZE - DATA_HEADER_SIZE;
+
+constexpr size_t MAX_TITLE = 35;
+constexpr size_t MAX_FLIMS_PER_PACKET = (MAX_PACKET_SIZE - CATALOGUE_HEADER_SIZE) / FLIM_ENTRY_SIZE;
+
+/// Tick of the last feedback, when the user doesn't want to see the rest
+constexpr uint32_t STOPPED = 0xFFFFFFFF;
 
 // --- Packet structs (native types, serialized to big-endian on wire) ---
 
@@ -105,6 +136,7 @@ struct hello_packet
     std::array<uint8_t, MAX_CODECS> codecs = {};
     uint16_t delay = 0;
     uint16_t session = 0;
+    uint32_t flim = 0;
 };
 
 /// Session setup response (server → client). Same layout as hello, different magic.
@@ -119,6 +151,33 @@ struct hello_ack_packet
     std::array<uint8_t, MAX_CODECS> codecs = {};
     uint16_t delay = 0;
     uint16_t session = 0;
+    uint32_t flim = 0;
+};
+
+/// Which flims does the server have? (client → server)
+struct list_packet
+{
+    uint16_t version = PROTOCOL_VERSION;
+    uint16_t first = 0;
+};
+
+/// What the client knows about a flim before it plays
+struct flim_entry
+{
+    uint32_t id = 0;
+    uint32_t ticks = 0;
+    uint16_t width = 0;
+    uint16_t height = 0;
+    std::string title; // MAX_TITLE characters at most, in the encoding of the Mac
+};
+
+/// Some of the flims of the server (server → client)
+struct catalogue_packet
+{
+    uint16_t version = PROTOCOL_VERSION;
+    uint16_t total = 0;
+    uint16_t first = 0;
+    std::vector<flim_entry> flims; // MAX_FLIMS_PER_PACKET at most
 };
 
 /// Header of a data packet (server → client). Sound and video follow.
@@ -155,6 +214,8 @@ struct feedback_packet
 [[nodiscard]] std::vector<uint8_t> serialize(const data_header &hdr, std::span<const uint8_t> samples,
                                              std::span<const uint8_t> video);
 [[nodiscard]] std::vector<uint8_t> serialize(const feedback_packet &p);
+[[nodiscard]] std::vector<uint8_t> serialize(const list_packet &p);
+[[nodiscard]] std::vector<uint8_t> serialize(const catalogue_packet &p);
 
 // --- Deserialization (big-endian wire bytes → native structs) ---
 // All return nullopt on truncated data, wrong magic, or values that make no sense.
@@ -188,6 +249,8 @@ struct data_view
 
 [[nodiscard]] std::optional<data_view> parse_data(const uint8_t *data, size_t len);
 [[nodiscard]] std::optional<feedback_packet> parse_feedback(const uint8_t *data, size_t len);
+[[nodiscard]] std::optional<list_packet> parse_list(const uint8_t *data, size_t len);
+[[nodiscard]] std::optional<catalogue_packet> parse_catalogue(const uint8_t *data, size_t len);
 
 /// Identify a packet's type from its magic bytes without fully parsing it.
 /// Returns the magic value, or nullopt if fewer than 4 bytes.

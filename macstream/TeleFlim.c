@@ -1,7 +1,8 @@
 /*
-	TeleFlim: plays the flim that flimstreamer sends.
+	TeleFlim: plays the flims that flimstreamer sends.
 
-	It says hello to the server, then keeps half a second of packets in
+	It asks the server for its list, and the user chooses. If there is only
+	one flim, it plays at once. TeleFlim then keeps half a second of packets in
 	reserve. An interrupt counts the ticks and plays the sound, 60 times per
 	second: from the screen on a Plus or a SE, from the sound driver on others,
 	or from the Sound Manager if it is recent. The main loop receives, and draws
@@ -10,7 +11,8 @@
 	play and which packets we got, and it stays ahead of us.
 
 	See docs/STREAMING-SOUND.md, and src/streaming/client_reserve.cpp for the
-	same thing with its tests.
+	same thing with its tests. The packets are described in
+	src/streaming/protocol.hpp.
 
 	Click to stop.
 */
@@ -50,6 +52,8 @@
 #define kMagicAck 'FLMA'
 #define kMagicData 'FLMD'
 #define kMagicFeedback 'FLMR'
+#define kMagicList 'FLML'
+#define kMagicCatalogue 'FLMC'
 
 	/* The packets */
 
@@ -60,10 +64,24 @@ typedef struct
 	char dither, codecCount;
 	char codecs[8];
 	short delay;
-	unsigned short session;
+	unsigned short session;			/* ours is only a number to tell this request from the others */
+	unsigned long flim;
 } Hello;
 
-#define kVersion 3
+#define kVersion 4
+
+typedef struct { long magic; short version, first; } List;
+
+typedef struct
+{
+	unsigned long id, ticks;
+	short width, height;
+	unsigned char title[36];
+} Flim;
+
+typedef struct { long magic; short version, total, first, count; Flim flims[1]; } Catalogue;
+#define kCatalogueHeader 12
+#define kMaxFlims 120				/* that we show */
 
 typedef struct
 {
@@ -83,6 +101,7 @@ typedef struct
 	unsigned long tick, last;
 	unsigned char history[kHistory/8];
 } Feedback;
+#define kStopped 0xFFFFFFFFL		/* as a tick: the user doesn't want the rest */
 
 	/* QuickDraw's globals. thePort is the last one, screenBits is lower */
 static char quickdraw[206];
@@ -159,16 +178,21 @@ static void UDPPrepare( UDPParam *pb, short code )
 }
 
 static char typed;					/* the key that stopped ShareTime, or 0 */
+static Boolean clicked;				/* the mouse did */
+static Point where;					/* on the screen: our window covers it */
 
 	/* Lets the other programs run. FALSE for a click or a key */
 static Boolean ShareTime()
 {
 	EventRecord event;
 	typed = 0;
+	clicked = FALSE;
 	if (WaitNextEvent( everyEvent, &event, 1, 0L ))
 	{
 		if (event.what == keyDown && !(event.modifiers & cmdKey)) typed = event.message & charCodeMask;
-		if (event.what == mouseDown || event.what == keyDown) return FALSE;
+		clicked = event.what == mouseDown;
+		where = event.where;
+		if (clicked || event.what == keyDown) return FALSE;
 		if (event.what == updateEvt)
 		{
 			BeginUpdate( (WindowPtr)event.message );
@@ -227,6 +251,32 @@ static void StartReading( UDPParam *pb )
 	UDPCallAsync( pb );
 }
 
+	/* Reads end in the order they were made */
+static short nextRead;
+
+	/* The packet is read, or p is 0 and the read failed: MacTCP can use both again */
+static void DonePacket( Ptr p )
+{
+	if (p)
+	{
+		UDPPrepare( &returns[nextRead], kUDPBfrReturn );
+		returns[nextRead].u.receive.buff = p;
+		UDPCallAsync( &returns[nextRead] );
+	}
+	StartReading( &reads[nextRead] );
+	nextRead = (nextRead + 1) % kReads;
+}
+
+	/* The next packet, that DonePacket must give back. 0 if there is none */
+static Ptr NextPacket( short *size )
+{
+	UDPParam *pb = &reads[nextRead];
+	if (pb->ioResult > 0 || returns[nextRead].ioResult > 0) return 0L;
+	if (pb->ioResult == 0 && (*size = pb->u.receive.len)) return pb->u.receive.buff;
+	DonePacket( 0L );
+	return 0L;
+}
+
 /* ------------------------------------------------------------ Screen */
 
 	/* A black window over everything, menu bar included */
@@ -274,7 +324,7 @@ static void Say( StringPtr s, short line )
 
 static void WaitClick()
 {
-	Say( "\pClick to quit", 4 );
+	Say( "\pClick to go on", 4 );
 	FlushEvents( everyEvent, 0 );
 	while (ShareTime()) ;
 }
@@ -302,11 +352,8 @@ static void ShowServer()
 {
 	static unsigned char own[kMaxAddress+1];
 	ip_addr address;
-	Rect r;
 
-	r = window->portRect;
-	r.top = r.bottom/2 - 20;
-	PaintRect( &r );
+	PaintRect( &window->portRect );
 	length = 0;
 	Add( typing ? "\pAddress of the server: " : "\pLooking for the server at " );
 	Add( serverText );
@@ -736,8 +783,10 @@ static Boolean StartManager()
 	buffers.dbhDoubleBack = (ProcPtr)BufferDone;
 	for (i = 0; i < 2; i++)
 	{
-		SndDoubleBufferPtr buffer = (SndDoubleBufferPtr)NewPtrClear( sizeof(SndDoubleBuffer) + kSamples );
+		SndDoubleBufferPtr buffer = buffers.dbhBufferPtr[i];	/* from the flim before */
+		if (!buffer) buffer = (SndDoubleBufferPtr)NewPtrClear( sizeof(SndDoubleBuffer) + kSamples );
 		if (!(buffers.dbhBufferPtr[i] = buffer)) return FALSE;
+		buffer->dbFlags = 0;
 		buffer->dbUserInfo[kBufferA5] = *(long *)0x904;
 	}
 	if (SndNewChannel( &channel, sampledSynth, initMono, 0L )) { channel = 0L; return FALSE; }
@@ -875,7 +924,7 @@ static void Keep( Packet *p, short size )
 	else late++;
 }
 
-static void SendFeedback()
+static void SendFeedback( unsigned long playing )
 {
 	static Feedback feedback;
 	short i;
@@ -883,7 +932,7 @@ static void SendFeedback()
 	unsigned char bit = 1, *h = feedback.history;
 	feedback.magic = kMagicFeedback;
 	feedback.session = session;
-	feedback.tick = tick;			/* first: what we get from now on is for later ticks */
+	feedback.tick = playing;
 	FreeSlots();
 	feedback.room = kSlots - (short)(lastSeq + 1 - nextSeq);
 	feedback.last = lastSeq;
@@ -896,9 +945,11 @@ static void SendFeedback()
 	Send( (Ptr)&feedback, sizeof(feedback) );
 }
 
-static void SendHello()
+static void SendHello( unsigned long flim, short number )
 {
 	static Hello hello;
+	hello.session = number;
+	hello.flim = flim;
 	hello.magic = kMagicHello;
 	hello.version = kVersion;
 	hello.width = 512;
@@ -911,19 +962,46 @@ static void SendHello()
 	Send( (Ptr)&hello, sizeof(hello) );
 }
 
-	/* Until the flim is over, or a click */
-static void Play()
+	/* Everything as at the launch, for a new flim */
+static void Forget()
 {
-		/* First, a second with nothing to do, in the same loop: this is what a free processor counts */
-	Boolean measuring = TRUE;
-	Boolean ready = TRUE;			/* the server answered */
+	short i;
+	tick = lastSeq = lastTick = heard = prepared = 0;
+	nextSeq = drawSeq = 1;
+	playing = endKnown = ended = stopping = driverFailed = driverSound = FALSE;
+	channel = 0L;
+	quiet = pauses = badVideo = lateImages = 0;
+	received = late = refused = bytes = startTicks = stopTicks = 0;
+	longest = veryLate = 0;
+	for (i = 0; i < 256; i++) got[i] = 0;
+	for (i = 0; i < kSlots; i++) slots[i].state = kEmpty;
+}
+
+	/* Until the flim is over, or a click */
+static void Play( Flim *flim )
+{
+		/* The first time, a second with nothing to do, in the same loop: this is what a free processor counts */
+	Boolean measuring = !baseIdle;
+	Boolean ready = measuring;		/* the server answered */
 	long next;						/* when to send again */
-	short i = 0;					/* reads end in the order they were made */
-	UDPParam *pb;
+	static short number;			/* another one for each flim */
+	short i, size;
+	Ptr p;
+
+	Forget();
+	PaintRect( &window->portRect );
+	Say( flim->title, -1 );
+	Say( "\pWaiting for the server", 1 );
+	if (!number) number = TickCount();
+	number++;
+	while (Button()) ;				/* the click that chose the flim */
 
 	next = TickCount();
-	while (TickCount() == next) ;
-	next += 61;
+	if (measuring)
+	{
+		while (TickCount() == next) ;
+		next += 61;
+	}
 	idle = 0;
 
 	for (;;)
@@ -937,21 +1015,15 @@ static void Play()
 				measuring = ready = FALSE;
 				baseIdle = idle < 60 ? 60 : idle;
 			}
-			if (ready) SendFeedback(); else if (!typing) SendHello();
+			if (ready) SendFeedback( tick ); else SendHello( flim->id, number );
 			next = now + (ready ? kFeedbackEvery : kHelloEvery);
 		}
 
 		if (!ready)
 		{
-			if (!ShareTime())
-			{
-				if (!typed) return;
-				ServerKey( typed );
-				ShowServer();
-				next = 0;
-			}
+			if (!ShareTime()) return;
 		}
-		else if (Button() || ended || quiet > kSilence) break;
+		else if ((Button() || ended || quiet > kSilence) && !measuring) break;
 
 		if (playing && !startTicks) { startTicks = now; idle = 0; }
 
@@ -963,22 +1035,19 @@ static void Play()
 		PrepareSound();
 		if (DrawNext()) continue;
 
-		pb = &reads[i];
-		if (pb->ioResult > 0 || returns[i].ioResult > 0) { idle++; continue; }
-
-		if (pb->ioResult == 0 && pb->u.receive.len)
+		if (!(p = NextPacket( &size ))) { idle++; continue; }
+		if (ready)
 		{
-			Ptr p = pb->u.receive.buff;
+			if (*(long *)p == kMagicData && size >= kPacketHeader) Keep( (Packet *)p, size );
+		}
+		else
+		{
 			Hello *h = (Hello *)p;
-			if (ready)
-			{
-				if (*(long *)p == kMagicData && pb->u.receive.len >= kPacketHeader)
-					Keep( (Packet *)p, pb->u.receive.len );
-			}
-			else if (pb->u.receive.len >= sizeof(Hello) && h->magic == kMagicAck && h->version == kVersion)
+			if (size >= sizeof(Hello) && h->magic == kMagicAck && h->version == kVersion && h->flim == flim->id)
 			{
 				if (!PrepareScreen( h->width, h->height ))
 				{
+					DonePacket( p );
 					Say( "\pThis flim is too large for this screen", 2 );
 					WaitClick();
 					return;
@@ -989,21 +1058,16 @@ static void Play()
 				next = 0;			/* tell the server how much room we have */
 				HideCursor();
 				PaintRect( &window->portRect );
-				if (StartPlaying()) { StopDirect(); return; }
+				if (StartPlaying()) { StopDirect(); DonePacket( p ); return; }
 			}
-
-			UDPPrepare( &returns[i], kUDPBfrReturn );
-			returns[i].u.receive.buff = p;
-			UDPCallAsync( &returns[i] );
 		}
-		StartReading( pb );
-		i = (i + 1) % kReads;
+		DonePacket( p );
 	}
 
 	stopTicks = TickCount();
 	StopPlaying();
 		/* So that the server knows we are done */
-	for (i = 0; i < 3; i++) SendFeedback();
+	for (i = 0; i < 3; i++) SendFeedback( ended ? tick : kStopped );
 	while (ended && TickCount() - stopTicks < kLastImage && !Button()) ;
 }
 
@@ -1039,9 +1103,188 @@ static void Summary()
 	WaitClick();
 }
 
+/* ------------------------------------------------------------ The list */
+
+static Flim *flims;
+static short flimCount, chosen, firstShown;
+
+#define kListTop 60
+#define kListWidth 440
+#define kRow 18
+#define kQuit (-1)
+
+static void SendList()
+{
+	static List list;
+	list.magic = kMagicList;
+	list.version = kVersion;
+	list.first = flimCount;
+	Send( (Ptr)&list, sizeof(list) );
+}
+
+	/* All the flims of the server. FALSE to quit */
+static Boolean GetList( Boolean show )
+{
+	long start = TickCount(), next = 0;
+	short total = 0, size;
+	Ptr p;
+
+	flimCount = 0;
+	if (show) ShowServer();
+	while (typing || !total || flimCount < total)
+	{
+		long now = TickCount();
+		if (!show && now - start > 60) { show = TRUE; ShowServer(); }
+		if (now >= next && !typing) { SendList(); next = now + kHelloEvery; }
+		if (!ShareTime())
+		{
+			if (!typed) return FALSE;
+			ServerKey( typed );
+			show = TRUE;
+			ShowServer();
+			flimCount = total = 0;		/* maybe another server */
+			next = 0;
+		}
+		if (p = NextPacket( &size ))
+		{
+			Catalogue *c = (Catalogue *)p;
+			if (size >= kCatalogueHeader && c->magic == kMagicCatalogue && c->version == kVersion
+				&& c->first == flimCount && c->count > 0 && size >= kCatalogueHeader + c->count*sizeof(Flim))
+			{
+				total = c->total < kMaxFlims ? c->total : kMaxFlims;
+				size = c->count < total - flimCount ? c->count : total - flimCount;
+				BlockMove( (Ptr)c->flims, (Ptr)&flims[flimCount], size*sizeof(Flim) );
+				flimCount += size;
+				next = 0;
+			}
+			DonePacket( p );
+		}
+	}
+	return TRUE;
+}
+
+static short RowsShown()
+{
+	short rows = (screen.bounds.bottom - kListTop - 40)/kRow;
+	return rows < flimCount ? rows : flimCount;
+}
+
+static void RowRect( short flim, Rect *r )
+{
+	r->left = (screen.bounds.right - kListWidth)/2;
+	r->right = r->left + kListWidth;
+	r->top = kListTop + (flim - firstShown)*kRow;
+	r->bottom = r->top + kRow;
+}
+
+static void InvertChosen()
+{
+	Rect r;
+	RowRect( chosen, &r );
+	InvertRect( &r );
+}
+
+static void DrawRow( short flim )
+{
+	long seconds = flims[flim].ticks/60;
+	Rect r;
+	RowRect( flim, &r );
+	PaintRect( &r );
+	MoveTo( r.left + 8, r.bottom - 5 );
+	DrawString( flims[flim].title );
+	length = 0;
+	AddNumber( seconds/60 );
+	Add( seconds%60 < 10 ? "\p:0" : "\p:" );
+	AddNumber( seconds%60 );
+	MoveTo( r.right - 8 - StringWidth( text ), r.bottom - 5 );
+	DrawString( text );
+}
+
+static void ShowList()
+{
+	short i, rows = RowsShown();
+	PaintRect( &window->portRect );
+	MoveTo( (screen.bounds.right - StringWidth( "\pTeleFlim" ))/2, 36 );
+	DrawString( "\pTeleFlim" );
+	for (i = firstShown; i < firstShown + rows; i++) DrawRow( i );
+		/* The rest is above or below */
+	length = 0;
+	if (rows < flimCount)
+	{
+		AddNumber( flimCount );
+		Add( "\p flims.  " );
+	}
+	Add( "\pArrows and Return, or a click.  \021Q to quit" );
+	MoveTo( (screen.bounds.right - StringWidth( text ))/2, screen.bounds.bottom - 14 );
+	DrawString( text );
+	InvertChosen();
+}
+
+static void Choose( short flim )
+{
+	short rows = RowsShown();
+	if (flim < 0) flim = 0;
+	if (flim >= flimCount) flim = flimCount - 1;
+	if (flim == chosen) return;
+	InvertChosen();
+	chosen = flim;
+	if (flim < firstShown || flim >= firstShown + rows)		/* by one row: drawing all of them takes a Plus one second */
+	{
+		RgnHandle uncovered = NewRgn();
+		Rect all, r;
+		RowRect( firstShown, &all );
+		RowRect( firstShown + rows - 1, &r );
+		all.bottom = r.bottom;
+		ScrollRect( &all, 0, flim < firstShown ? kRow : -kRow, uncovered );
+		DisposeRgn( uncovered );
+		firstShown = flim < firstShown ? flim : flim - rows + 1;
+		DrawRow( flim );
+	}
+	InvertChosen();
+}
+
+	/* The number of the flim to play, or kQuit */
+static short AskFlim( Boolean first )
+{
+	short i;
+	Rect r;
+
+	if (!GetList( first )) return kQuit;
+	if (first && flimCount == 1) return 0;
+	for (;;)
+	{
+			/* The server may have fewer flims than the last time */
+		if (chosen >= flimCount) chosen = flimCount - 1;
+		if (firstShown > chosen || chosen >= firstShown + RowsShown()) firstShown = chosen;
+		if (firstShown > flimCount - RowsShown()) firstShown = flimCount - RowsShown();
+		ShowList();
+		for (;;)
+		{
+			if (ShareTime()) continue;
+			if (clicked)
+			{
+				for (i = firstShown; i < firstShown + RowsShown(); i++)
+				{
+					RowRect( i, &r );
+					if (PtInRect( where, &r )) { Choose( i ); return i; }
+				}
+			}
+			else if (!typed) return kQuit;		/* with the command key */
+			else if (typed == 30) Choose( chosen - 1 );
+			else if (typed == 31) Choose( chosen + 1 );
+			else if (typed == '\r' || typed == 3) return chosen;
+			else if (typed >= '0' && typed <= '9') break;
+		}
+			/* The address of another server */
+		ServerKey( typed );
+		if (!GetList( TRUE )) return kQuit;
+	}
+}
+
 main()
 {
 	short i;
+	Boolean first = TRUE;
 
 	MaxApplZone();
 	InitGraf( quickdraw + kThePort );
@@ -1077,7 +1320,8 @@ main()
 		callPB.u.create.len = kBuffer;
 		callPB.u.create.buff = NewPtr( kBuffer );
 		for (i = 0; i < kSlots; i++) slots[i].p = (Packet *)NewPtr( kPacketSize );
-		if (!callPB.u.create.buff || !slots[kSlots-1].p || UDPCall( &callPB ))
+		flims = (Flim *)NewPtr( kMaxFlims*sizeof(Flim) );
+		if (!callPB.u.create.buff || !slots[kSlots-1].p || !flims || UDPCall( &callPB ))
 		{
 			Say( "\pThe network doesn't work", 2 );
 			WaitClick();
@@ -1085,11 +1329,14 @@ main()
 		else
 		{
 			stream = callPB.stream;
-			ShowServer();
 			for (i = 0; i < kReads; i++) StartReading( &reads[i] );
-			Play();
-			ShowCursor();
-			Summary();
+			while ((i = AskFlim( first )) != kQuit)
+			{
+				Play( &flims[i] );
+				ShowCursor();
+				Summary();
+				first = FALSE;
+			}
 			for (i = 0; i < kSends; i++) while (sends[i].ioResult > 0) ShareTime();
 			UDPPrepare( &callPB, kUDPRelease );
 			UDPCall( &callPB );

@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace macflim
 {
@@ -43,6 +44,9 @@ class udp_transport final : public transport
 
     // --- Server-side handshake ---
 
+    /// The flims to offer. Whoever asks gets the list, even while another client plays.
+    void set_catalogue(std::vector<flim_entry> flims);
+
     /// Wait for a HELLO, and store the client address. Anything else is ignored.
     /// Can be called again after a session, for the next client.
     /// keep_waiting is asked several times per second. Returns nullopt when it says no.
@@ -57,7 +61,7 @@ class udp_transport final : public transport
     /// The IP address of the client
     [[nodiscard]] std::string client_address() const;
 
-    /// The computer of our client says HELLO again, and gives no other news: the session is over.
+    /// Our client says a new HELLO, or its computer says HELLO without other news: the session is over.
     /// wait_for_hello() will return that HELLO at once.
     [[nodiscard]] bool client_restarted() const;
 

@@ -93,6 +93,27 @@ With the sound of one tick, a packet has 1080 bytes left for the picture, agains
 | 4 | last packet received |
 | 32 | which of the last 256 packets were received |
 
+The tick is `0xFFFFFFFF` when the user has stopped the flim: the server can then serve the next one at once.
+
+**The list of flims.** `flimstreamer` takes several flims, or folders. Before it says HELLO, the Mac asks for the list:
+
+| Bytes | From the Mac | |
+|---|---|---|
+| 4 | `FLML` | |
+| 2 | version of the protocol: 4 | |
+| 2 | the first flim wanted | |
+
+| Bytes | From the server | |
+|---|---|---|
+| 4 | `FLMC` | |
+| 2 | version of the protocol | |
+| 2 | how many flims in all | |
+| 2 | the first one in this packet | |
+| 2 | how many in this packet: 30 at most | |
+| 48 per flim | id (4), ticks (4), width (2), height (2), title (1 + 35, a Pascal string) | |
+
+The title is the name of the file. The id comes from that name too, so it stays the same when other flims are added. HELLO has the id of the flim to play, or 0 for the first one. The server gives the list to anyone, even while it plays a flim to another Mac.
+
 **One rule keeps both sides in agreement:** a packet that arrives after its tick has started is ignored, for ever. So a missing packet whose tick is still to come can be sent again, and one whose tick has passed is lost. The server can tell which from the feedback alone, and knows exactly what is on the screen.
 
 **Lost, or late?** A packet is lost if one sent 3 ticks later has arrived. If nothing newer has arrived, the Mac may only be busy: the server waits for half a second before it sends anything again. The first version didn't make the difference. On a Plus, two busy seconds of a flim were enough: it sent everything twice, and the Plus never recovered.
@@ -174,6 +195,7 @@ The first versions of TeleFlim and NetSpeed showed too much, by up to 24% on an 
 | 3 | **Done.** Sending again, 3 or 4 times in half a second, without lowering the byte rate when the losses are repaired | Hold a key to lose packets: nothing happens |
 | 4 | **Done.** More than one packet per tick on average: a Mac II asks for 2000 bytes per tick, instead of 1456 | Better `se30` flims |
 | 5 | **Done.** Fewer packets: the sound of several ticks in one. It saves 7% of an SE | Nothing, but real Macs need it more |
+| | **Done.** A list of flims | Choose what to watch |
 | 6 | Urgent repairs, a delay that adapts | A long delay, without its bad side |
 
 ## To check early

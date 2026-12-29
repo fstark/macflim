@@ -2,12 +2,15 @@
 
 #include "protocol.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <format>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // --- Platform abstraction ---
@@ -114,7 +117,9 @@ struct udp_transport::impl
     socket_t sock = INVALID_SOCK;
     sockaddr_in client_addr = {};
     bool has_client = false;
+    uint16_t client_number = 0;     // Which the client chose for this HELLO
     std::vector<uint8_t> hello_ack; // To send again, until the client gets it
+    std::vector<flim_entry> catalogue;
 
     //  HELLOs from the computer of the client since its last feedback. A client that plays sends
     //  several feedbacks per second, and a new one sends one HELLO per second
@@ -163,12 +168,27 @@ struct udp_transport::impl
         has_client = true;
     }
 
+    void send_to(std::span<const uint8_t> data, sockaddr_in addr)
+    {
+        ::sendto(sock, reinterpret_cast<const char *>(data.data()), data.size(), 0, reinterpret_cast<sockaddr *>(&addr),
+                 sizeof(addr));
+    }
+
     void send_to_client(std::span<const uint8_t> data)
     {
         if (!has_client)
             throw std::runtime_error("No client address set");
-        ::sendto(sock, reinterpret_cast<const char *>(data.data()), data.size(), 0,
-                 reinterpret_cast<sockaddr *>(&client_addr), sizeof(client_addr));
+        send_to(data, client_addr);
+    }
+
+    void answer(const list_packet &request, const sockaddr_in &from)
+    {
+        catalogue_packet page;
+        page.total = static_cast<uint16_t>(std::min<size_t>(catalogue.size(), UINT16_MAX));
+        page.first = std::min(request.first, page.total);
+        const auto count = std::min<size_t>(page.total - page.first, MAX_FLIMS_PER_PACKET);
+        page.flims.assign(catalogue.begin() + page.first, catalogue.begin() + page.first + count);
+        send_to(serialize(page), from);
     }
 
     //  Non-blocking receive. Returns the number of bytes read, or 0 if nothing available.
@@ -213,6 +233,11 @@ std::optional<feedback_packet> udp_transport::receive_feedback()
     sockaddr_in from;
     while (auto n = impl_->recv_from(buf.data(), buf.size(), from))
     {
+        if (auto list = parse_list(buf.data(), static_cast<size_t>(n)))
+        {
+            impl_->answer(*list, from);
+            continue;
+        }
         const auto &client = impl_->client_addr;
         if (from.sin_addr.s_addr != client.sin_addr.s_addr)
             continue;
@@ -226,9 +251,10 @@ std::optional<feedback_packet> udp_transport::receive_feedback()
         }
         if (auto hello = parse_hello(buf.data(), static_cast<size_t>(n)))
         {
-            if (same_port && !impl_->hello_ack.empty())
+            const bool same_hello = same_port && hello->session == impl_->client_number;
+            if (same_hello && !impl_->hello_ack.empty())
                 impl_->send_to_client(impl_->hello_ack);
-            else if (++impl_->new_hellos >= impl::RESTARTED)
+            else if ((same_port && !same_hello) || ++impl_->new_hellos >= impl::RESTARTED)
             {
                 impl_->next_hello = hello;
                 impl_->next_addr = from;
@@ -242,9 +268,10 @@ std::optional<feedback_packet> udp_transport::receive_feedback()
 
 std::optional<hello_packet> udp_transport::wait_for_hello(const std::function<bool()> &keep_waiting)
 {
-    const auto meet = [&](const sockaddr_in &addr)
+    const auto meet = [&](const hello_packet &hello, const sockaddr_in &addr)
     {
         impl_->client_addr = addr;
+        impl_->client_number = hello.session;
         impl_->has_client = true;
         impl_->hello_ack.clear();
         impl_->new_hellos = 0;
@@ -253,7 +280,7 @@ std::optional<hello_packet> udp_transport::wait_for_hello(const std::function<bo
 
     if (const auto hello = impl_->next_hello)
     {
-        meet(impl_->next_addr);
+        meet(*hello, impl_->next_addr);
         return hello;
     }
 
@@ -269,11 +296,18 @@ std::optional<hello_packet> udp_transport::wait_for_hello(const std::function<bo
         }
         if (auto hello = parse_hello(buf.data(), static_cast<size_t>(n)))
         {
-            meet(from);
+            meet(*hello, from);
             return hello;
         }
+        if (auto list = parse_list(buf.data(), static_cast<size_t>(n)))
+            impl_->answer(*list, from);
     }
     return std::nullopt;
+}
+
+void udp_transport::set_catalogue(std::vector<flim_entry> flims)
+{
+    impl_->catalogue = std::move(flims);
 }
 
 void udp_transport::send_hello_ack(const hello_ack_packet &ack)

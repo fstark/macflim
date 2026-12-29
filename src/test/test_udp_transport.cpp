@@ -341,3 +341,50 @@ TEST_CASE("udp_transport — a client that restarts, and one that waits for its 
     tp.send_hello_ack(ack);
     CHECK(other.recv_bytes() == serialize(ack));
 }
+
+TEST_CASE("udp_transport — the same client chooses another flim, and anybody can read the list")
+{
+    uint16_t port = test_port(9);
+    udp_transport tp(port);
+    std::vector<flim_entry> flims;
+    for (uint32_t i = 0; i < 40; ++i)
+        flims.push_back({.id = i + 1, .title = "flim"});
+    tp.set_catalogue(flims);
+
+    test_client client(port);
+    test_client other(port);
+    client.send_bytes(serialize(list_packet{}));
+    client.send_bytes(serialize(hello_packet{.session = 5, .flim = 3}));
+    const auto hello = tp.wait_for_hello([] { return true; });
+    REQUIRE(hello.has_value());
+    CHECK(hello->flim == 3);
+    auto answer = client.recv_bytes();
+    auto page = parse_catalogue(answer.data(), answer.size());
+    REQUIRE(page.has_value());
+    CHECK(page->total == 40);
+    CHECK(page->flims.size() == MAX_FLIMS_PER_PACKET);
+
+    tp.send_hello_ack({.session = 100});
+    client.send_bytes(serialize(feedback_packet{.session = 100}));
+    other.send_bytes(serialize(list_packet{.first = 30}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(tp.receive_feedback().has_value());
+    CHECK_FALSE(tp.receive_feedback().has_value());
+    answer = other.recv_bytes();
+    page = parse_catalogue(answer.data(), answer.size());
+    REQUIRE(page.has_value());
+    CHECK(page->first == 30);
+    CHECK(page->flims.size() == 10);
+    CHECK(page->flims[0].id == 31);
+
+    //  The same HELLO again is only late, but another one is a new choice: no need to wait
+    client.send_bytes(serialize(hello_packet{.session = 5, .flim = 3}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_FALSE(tp.receive_feedback().has_value());
+    CHECK_FALSE(tp.client_restarted());
+    client.send_bytes(serialize(hello_packet{.session = 6, .flim = 8}));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_FALSE(tp.receive_feedback().has_value());
+    REQUIRE(tp.client_restarted());
+    CHECK(tp.wait_for_hello([] { return false; })->flim == 8);
+}

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace macflim
@@ -23,6 +24,8 @@ TEST_CASE("protocol: hello round-trip")
     orig.num_codecs = 3;
     orig.codecs = {0x02, 0x03, 0x00, 0, 0, 0, 0, 0};
     orig.delay = 30;
+    orig.session = 7;
+    orig.flim = 0x12345678;
 
     auto wire = serialize(orig);
     CHECK(wire.size() == HELLO_SIZE);
@@ -38,6 +41,7 @@ TEST_CASE("protocol: hello round-trip")
     CHECK(parsed->codecs == orig.codecs);
     CHECK(parsed->delay == orig.delay);
     CHECK(parsed->session == orig.session);
+    CHECK(parsed->flim == orig.flim);
 }
 
 TEST_CASE("protocol: hello_ack round-trip")
@@ -51,6 +55,7 @@ TEST_CASE("protocol: hello_ack round-trip")
     orig.codecs = {0x01, 0x02, 0, 0, 0, 0, 0, 0};
     orig.delay = 45;
     orig.session = 0xBEEF;
+    orig.flim = 0x9ABCDEF0;
 
     auto wire = serialize(orig);
     CHECK(wire.size() == HELLO_ACK_SIZE);
@@ -66,6 +71,7 @@ TEST_CASE("protocol: hello_ack round-trip")
     CHECK(parsed->codecs == orig.codecs);
     CHECK(parsed->delay == orig.delay);
     CHECK(parsed->session == orig.session);
+    CHECK(parsed->flim == orig.flim);
 }
 
 TEST_CASE("protocol: data round-trip, with and without sound")
@@ -149,6 +155,47 @@ TEST_CASE("protocol: feedback says which packets were received")
     CHECK(fb.received(45));
     CHECK_FALSE(fb.received(44)); // Too old
     CHECK_FALSE(fb.received(301));
+}
+
+TEST_CASE("protocol: list and catalogue round-trip")
+{
+    const auto request = serialize(list_packet{.first = 30});
+    CHECK(request.size() == LIST_SIZE);
+    const auto list = parse_list(request.data(), request.size());
+    REQUIRE(list.has_value());
+    CHECK(list->first == 30);
+
+    catalogue_packet orig;
+    orig.total = 100;
+    orig.first = 30;
+    for (uint32_t i = 0; i < MAX_FLIMS_PER_PACKET; ++i)
+        orig.flims.push_back(
+            {.id = 1000 + i, .ticks = 60 * i, .width = 512, .height = 342, .title = std::string(i, 'x')});
+    orig.flims.back().title = std::string(50, 'y'); // Too long
+
+    const auto wire = serialize(orig);
+    CHECK(wire.size() <= MAX_PACKET_SIZE);
+    CHECK(wire.size() == CATALOGUE_HEADER_SIZE + MAX_FLIMS_PER_PACKET * FLIM_ENTRY_SIZE);
+    const auto parsed = parse_catalogue(wire.data(), wire.size());
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->total == 100);
+    CHECK(parsed->first == 30);
+    REQUIRE(parsed->flims.size() == MAX_FLIMS_PER_PACKET);
+    CHECK(parsed->flims[3].id == 1003);
+    CHECK(parsed->flims[3].ticks == 180);
+    CHECK(parsed->flims[3].width == 512);
+    CHECK(parsed->flims[3].height == 342);
+    CHECK(parsed->flims[3].title == "xxx");
+    CHECK(parsed->flims.back().title == std::string(MAX_TITLE, 'y'));
+
+    //  A string for the Toolbox: its length, then its characters
+    CHECK(wire[CATALOGUE_HEADER_SIZE + 3 * FLIM_ENTRY_SIZE + 12] == 3);
+    CHECK(wire[CATALOGUE_HEADER_SIZE + 3 * FLIM_ENTRY_SIZE + 13] == 'x');
+
+    for (size_t size = 0; size < wire.size(); ++size)
+        CHECK_FALSE(parse_catalogue(wire.data(), size).has_value());
+    CHECK_FALSE(parse_list(request.data(), request.size() - 1).has_value());
+    CHECK_FALSE(parse_list(wire.data(), wire.size()).has_value());
 }
 
 // ---------------------------------------------------------------------------

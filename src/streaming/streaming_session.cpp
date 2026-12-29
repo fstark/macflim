@@ -87,6 +87,8 @@ streaming_session::state streaming_session::step(double now)
 
     process_pending_feedback(now);
 
+    if (client_stopped_)
+        return state::stopped;
     if (end_tick_ != 0 && feedback_.tick >= end_tick_)
         return state::finished;
     if (now - feedback_at_ > CLIENT_GONE)
@@ -123,6 +125,8 @@ void streaming_session::process_pending_feedback(double now)
 {
     while (auto fb = transport_->receive_feedback())
     {
+        if (fb->session == config_.session && fb->tick == STOPPED)
+            client_stopped_ = true;
         //  From an earlier session, or impossible
         if (fb->session != config_.session || fb->tick >= next_tick_ || fb->last_seq >= tracker_.next_seq())
             continue;

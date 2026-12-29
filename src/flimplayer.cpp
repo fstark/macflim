@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <format>
 #include <iostream>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -133,6 +134,7 @@ hello_packet build_hello()
     hello.num_codecs = 2;
     hello.codecs = {0x02, 0x04}; // z32, lines. Not invert: losing one would leave the whole screen inverted
     hello.delay = DELAY;
+    hello.session = static_cast<uint16_t>(std::random_device{}());
     return hello;
 }
 

@@ -57,6 +57,7 @@ class streaming_session
     {
         streaming,
         finished,   // The client played everything
+        stopped,    // The user doesn't want to see the rest
         client_gone // No news for a long time
     };
 
@@ -118,6 +119,7 @@ class streaming_session
     double feedback_at_ = 0;
     double newest_received_ = -1000; // When we sent the latest packet that the client has
     bool client_moves_ = false;
+    bool client_stopped_ = false;
 
     double last_step_ = 0;
     bool started_ = false;

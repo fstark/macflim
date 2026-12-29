@@ -464,6 +464,20 @@ TEST_CASE("streaming_session — ends when the client has played everything, or 
     }
 }
 
+TEST_CASE("streaming_session — ends at once when the user stops")
+{
+    test_session t(100, 1);
+    CHECK(t.session->step(0) == streaming_session::state::streaming);
+    feedback_packet fb;
+    fb.session = 8; // Another session
+    fb.tick = STOPPED;
+    t.link->feedbacks.push_back(fb);
+    CHECK(t.session->step(1) == streaming_session::state::streaming);
+    fb.session = 9;
+    t.link->feedbacks.push_back(fb);
+    CHECK(t.session->step(2) == streaming_session::state::stopped);
+}
+
 TEST_CASE("streaming_session — empty source")
 {
     test_session t(0, 1);
