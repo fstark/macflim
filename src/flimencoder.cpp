@@ -2,7 +2,6 @@
 
 #include "bitmap.hpp"
 #include "decoder.hpp"
-#include "ditherer.hpp"
 #include "encode_images.hpp"
 #include "encoder_state.hpp"
 #include "errors.hpp"
@@ -10,6 +9,7 @@
 #include "flim.hpp"
 #include "frame.hpp"
 #include "pass_encoder.hpp"
+#include "poster.hpp"
 #include "seek.hpp"
 
 #include <algorithm>
@@ -146,19 +146,7 @@ void flimencoder::make_flim(const std::string flim_pathname,
 
 grayscale flimencoder::process_poster(const grayscale &poster_image)
 {
-    auto filters_string = profile_.filters();
-    grayscale poster_filtered = filter(poster_image, filters_string.c_str());
-
-    grayscale poster_small(128, 86);
-    copy(poster_small, poster_filtered, false, 0.5, 0.5);
-
-    grayscale previous(poster_small.W(), poster_small.H());
-    fill(previous, 0);
-
-    grayscale poster_small_bw(poster_small.W(), poster_small.H());
-    dither_image(poster_small_bw, poster_small, previous, dithering_parameters::from_profile(profile_, ""), 0);
-
-    return poster_small_bw;
+    return make_poster(poster_image, profile_.filters());
 }
 
 void flimencoder::write_diagnostic_pgms(const std::vector<frame> &frames)

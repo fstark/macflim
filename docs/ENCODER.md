@@ -74,7 +74,7 @@ The obvious way, starting from a fully drawn first image and catching up with it
 
 More passes don't help: error diffusion is chaotic on moving pictures, and the same image dithered after a different history gets a different dot pattern. With `se30`, this shows as one image changing about twice as many pixels as usual at the loop point.
 
-**Poster**: a 128×86 picture taken from the video (a third of the way in by default), shown in the player's library.
+**Poster**: a 128×86 picture taken from the video (a third of the way in by default), shown in the player's library. As it doesn't move, it doesn't follow the profile: it always uses error diffusion, with the contrast stretched and the details sharpened (`poster.cpp`). It only keeps the filters that change what we see: flip, invert and zoom larger.
 
 ### 7. Writing the file and the previews
 

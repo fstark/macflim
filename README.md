@@ -231,7 +231,7 @@ Specify the duration of the flim. See ``--from`` for time format. The default du
 
 ### --poster **time**
 
-Specifies the timestamp from which to generate the 128x86 poster for display in the library. By default, the image from a third of the active duration will be extracted.
+Specifies the timestamp from which to generate the 128x86 poster for display in the library. By default, the image from a third of the active duration will be extracted. The poster has its own dithering and contrast, whatever the profile. Of the filters, only ``f``, ``i`` and ``Z`` change it.
 
 ### --srt **subtitles file**
 
