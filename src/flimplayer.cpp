@@ -2,7 +2,8 @@
 ///
 /// Usage:
 ///   flimplayer <file.flim>              Local playback from a .flim file
-///   flimplayer macflim://<host>[:<port>] Stream from a macflim server
+///   flimplayer macflim://<host>[:<port>]     Stream the first flim of a macflim server
+///   flimplayer macflim://<host>[:<port>]/tv  All its flims, one after the other
 
 #include "bitmap.hpp"
 #include "decoder.hpp"
@@ -94,11 +95,12 @@ namespace
 
 constexpr uint16_t DEFAULT_PORT = 5004;
 
-/// Parse macflim://host[:port] into host and port components.
+/// Parse macflim://host[:port][/tv]
 struct server_address
 {
     std::string host;
     uint16_t port = DEFAULT_PORT;
+    bool television = false;
 };
 
 server_address parse_macflim_url(std::string_view url)
@@ -107,6 +109,11 @@ server_address parse_macflim_url(std::string_view url)
     auto authority = url.substr(prefix.size());
 
     server_address addr;
+    if (authority.ends_with("/tv"))
+    {
+        addr.television = true;
+        authority.remove_suffix(3);
+    }
     auto colon = authority.rfind(':');
     if (colon != std::string_view::npos)
     {
@@ -125,9 +132,10 @@ constexpr uint16_t DELAY = 30;
 constexpr size_t CAPACITY = 256;
 
 /// Build a HELLO packet advertising our capabilities.
-hello_packet build_hello()
+hello_packet build_hello(bool television)
 {
     hello_packet hello;
+    hello.flim = television ? TELEVISION : 0;
     hello.width = 512;
     hello.height = 342;
     hello.byterate = 6000;
@@ -139,12 +147,12 @@ hello_packet build_hello()
 }
 
 /// Say hello until the server answers.
-hello_ack_packet connect(udp_client &client)
+hello_ack_packet connect(udp_client &client, bool television)
 {
     using namespace std::chrono_literals;
     for (int i = 0; i < 10; ++i)
     {
-        client.send_hello(build_hello());
+        client.send_hello(build_hello(television));
         const auto until = std::chrono::steady_clock::now() + 1s;
         while (std::chrono::steady_clock::now() < until)
         {
@@ -208,7 +216,7 @@ int stream_flim(std::string_view url, bool no_sync)
     std::clog << std::format("Connecting to {}:{}\n", addr.host, addr.port);
 
     udp_client client(addr.host, addr.port);
-    auto ack = connect(client);
+    auto ack = connect(client, addr.television);
     std::clog << std::format("Session {}: {}x{}, byterate {}, {} codecs, delay {} ticks\n", ack.session, ack.width,
                              ack.height, ack.byterate, ack.num_codecs, ack.delay);
 
@@ -287,7 +295,7 @@ int flimplayer_main(int argc, char **argv)
 {
     if (argc < 2)
     {
-        std::cerr << "Usage: flimplayer [--no-sync] <file.flim | macflim://host[:port]>\n";
+        std::cerr << "Usage: flimplayer [--no-sync] <file.flim | macflim://host[:port][/tv]>\n";
         return EXIT_FAILURE;
     }
 
@@ -305,7 +313,7 @@ int flimplayer_main(int argc, char **argv)
 
     if (arg.empty())
     {
-        std::cerr << "Usage: flimplayer [--no-sync] <file.flim | macflim://host[:port]>\n";
+        std::cerr << "Usage: flimplayer [--no-sync] <file.flim | macflim://host[:port][/tv]>\n";
         return EXIT_FAILURE;
     }
 

@@ -23,7 +23,7 @@
 ///     8: first            (uint16, as asked)
 ///    10: count            (uint16, in this packet)
 ///    12: for each flim:
-///         0: id           (uint32, never 0)
+///         0: id           (uint32, never 0 or 0xFFFFFFFF)
 ///         4: ticks        (uint32, how long it is)
 ///         8: width        (uint16)
 ///        10: height       (uint16)
@@ -53,7 +53,7 @@
 ///    14: codecs[8]        (uint8 × 8, zero-padded)
 ///    22: delay            (uint16, ticks that the client keeps in reserve)
 ///    24: session          (uint16, chosen by the client: another one each time it wants to play)
-///    26: flim             (uint32, id of the flim, or 0 for the first one)
+///    26: flim             (uint32, id of the flim, 0 for the first one, or 0xFFFFFFFF for television)
 ///
 ///   HELLO_ACK (server → client) — same layout, magic "FLMA", with the number of the session
 ///
@@ -136,6 +136,9 @@ constexpr size_t MAX_VIDEO_SIZE = MAX_PACKET_SIZE - DATA_HEADER_SIZE;
 
 constexpr size_t MAX_TITLE = 35;
 constexpr size_t MAX_FLIMS_PER_PACKET = (MAX_PACKET_SIZE - CATALOGUE_HEADER_SIZE) / FLIM_ENTRY_SIZE;
+
+/// Instead of the id of a flim, in a HELLO: all of them, one after the other
+constexpr uint32_t TELEVISION = 0xFFFFFFFF;
 
 /// Tick of the last feedback, when the user doesn't want to see the rest
 constexpr uint32_t STOPPED = 0xFFFFFFFF;

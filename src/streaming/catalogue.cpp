@@ -130,8 +130,8 @@ std::vector<served_flim> load_catalogue(const std::vector<std::string> &paths)
     {
         const auto same = [&](const served_flim &other) { return other.entry.id == it->entry.id; };
         it->entry.id = id_of(std::filesystem::path(it->path).filename().string());
-        //  0 means any flim, and two folders can have the same name
-        while (it->entry.id == 0 || std::any_of(flims.begin(), it, same))
+        //  These two mean something else, and two folders can have the same name
+        while (it->entry.id == 0 || it->entry.id == TELEVISION || std::any_of(flims.begin(), it, same))
             ++it->entry.id;
     }
     return flims;

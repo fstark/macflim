@@ -9,6 +9,7 @@
 /// Offers these flims, and those of the folders, on the given UDP port (default 5004).
 /// Waits for the client to choose one with a HELLO, then stays half a second ahead of what the client plays. See
 /// docs/STREAMING-SOUND.md. Serves one client after the other, until Ctrl-C.
+/// A client can also ask for television: all the flims in a random order, without an end.
 
 #include "codec_spec.hpp"
 #include "flim.hpp"
@@ -17,6 +18,7 @@
 #include "streaming/flim_source.hpp"
 #include "streaming/protocol.hpp"
 #include "streaming/streaming_session.hpp"
+#include "streaming/television.hpp"
 #include "streaming/udp_transport.hpp"
 
 #include <algorithm>
@@ -104,24 +106,64 @@ std::vector<codec_spec> build_codecs(const hello_packet &hello, size_t width, si
     return codecs;
 }
 
-/// Plays the flim to the client that just said hello
-void serve_client(const server_config &config, const served_flim &flim, const std::shared_ptr<udp_transport> &tp,
-                  const hello_packet &hello)
+/// What we play to a client
+struct programme
+{
+    uint32_t id = 0;
+    size_t width = 0;
+    size_t height = 0;
+    size_t byterate = 0; // More would be useless
+    frame_source source;
+};
+
+/// Reads the flim, and draws its credits on a screen of that size
+frame_source open_flim(const server_config &config, const served_flim &flim, size_t width, size_t height)
+{
+    std::clog << std::format("\nPlaying {}\n", flim.path);
+    auto source = fit_screen(make_flim_source(flim.path), width, height);
+    if (config.credits)
+        source = add_credits(std::move(source), credits(flim.tags, width, height, flim.info.total_ticks));
+    return source;
+}
+
+programme one_flim(const server_config &config, const served_flim &flim)
 {
     const auto &info = flim.info;
-    std::clog << std::format("Playing {}\n", flim.path);
+    return {flim.entry.id, info.width, info.height, info.byterate, open_flim(config, flim, info.width, info.height)};
+}
+
+/// All the flims that are small enough
+programme television(const server_config &config, const std::vector<served_flim> &flims)
+{
+    std::vector<served_flim> shown;
+    programme result{TELEVISION, TELEVISION_WIDTH, TELEVISION_HEIGHT, 0, {}};
+    for (const auto &flim : flims)
+        if (flim.info.width <= TELEVISION_WIDTH && flim.info.height <= TELEVISION_HEIGHT)
+        {
+            shown.push_back(flim);
+            result.byterate = std::max<size_t>(result.byterate, flim.info.byterate);
+        }
+    std::clog << std::format("Television, with {} flims\n", shown.size());
+    const auto count = shown.size();
+    const auto open = [&config, shown = std::move(shown)](size_t i)
+    { return open_flim(config, shown[i], TELEVISION_WIDTH, TELEVISION_HEIGHT); };
+    result.source = make_television(count, open, std::random_device{}());
+    return result;
+}
+
+/// Plays this to the client that just said hello
+void serve_client(const server_config &config, programme what, const std::shared_ptr<udp_transport> &tp,
+                  const hello_packet &hello)
+{
     std::clog << std::format("Client connected from {}: {}x{}, byterate {}, {} codecs, delay {} ticks\n",
                              tp->client_address(), hello.width, hello.height, hello.byterate, hello.num_codecs,
                              hello.delay);
 
-    auto codecs = build_codecs(hello, info.width, info.height);
-    auto source = make_flim_source(flim.path);
-    if (config.credits)
-        source = add_credits(std::move(source), credits(flim.tags, info.width, info.height, info.total_ticks));
+    auto codecs = build_codecs(hello, what.width, what.height);
 
     //  What the client asks for, unless we were told otherwise. More than the flim has would be useless
     const size_t wanted = config.max_byterate > 0 ? config.max_byterate : hello.byterate;
-    const size_t byterate = std::min<size_t>(wanted, info.byterate);
+    const size_t byterate = std::min<size_t>(wanted, what.byterate);
 
     session_config sc;
     sc.max_byterate = byterate;
@@ -129,20 +171,20 @@ void serve_client(const server_config &config, const served_flim &flim, const st
     sc.session = static_cast<uint16_t>(std::random_device{}() % 65535 + 1);
 
     hello_ack_packet ack;
-    ack.width = info.width;
-    ack.height = info.height;
+    ack.width = static_cast<uint16_t>(what.width);
+    ack.height = static_cast<uint16_t>(what.height);
     ack.byterate = static_cast<uint16_t>(byterate);
     ack.num_codecs = static_cast<uint8_t>(codecs.size());
     for (size_t i = 0; i < codecs.size(); ++i)
         ack.codecs[i] = codecs[i].signature;
     ack.delay = static_cast<uint16_t>(sc.delay);
     ack.session = sc.session;
-    ack.flim = flim.entry.id;
+    ack.flim = what.id;
     tp->send_hello_ack(ack);
     std::clog << std::format("Session {}: {} codecs, byterate {}, delay {} ticks\n", sc.session, codecs.size(),
                              byterate, sc.delay);
 
-    streaming_session session(std::move(source), std::move(codecs), sc, tp, info.width, info.height);
+    streaming_session session(std::move(what.source), std::move(codecs), sc, tp, what.width, what.height);
 
     const auto start = std::chrono::steady_clock::now();
     auto state = streaming_session::state::streaming;
@@ -196,6 +238,12 @@ int run_server(const server_config &config)
         const auto hello = tp->wait_for_hello([] { return g_running != 0; });
         if (!hello)
             break;
+        if (hello->flim == TELEVISION)
+        {
+            serve_client(config, television(config, flims), tp, *hello);
+            std::clog << "Waiting for the next client\n";
+            continue;
+        }
         const auto chosen = hello->flim == 0
                                 ? flims.begin()
                                 : std::ranges::find(flims, hello->flim, [](const auto &f) { return f.entry.id; });
@@ -203,7 +251,7 @@ int run_server(const server_config &config)
             std::clog << std::format("{} wants a flim that we don't have\n", tp->client_address());
         else
         {
-            serve_client(config, *chosen, tp, *hello);
+            serve_client(config, one_flim(config, *chosen), tp, *hello);
             std::clog << "Waiting for the next client\n";
         }
     }

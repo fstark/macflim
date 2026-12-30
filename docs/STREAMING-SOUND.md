@@ -154,6 +154,16 @@ The Mac knows nothing about them: they are part of the images it receives. They 
 
 `flimstreamer --no-credits` leaves them out. The code is in `src/streaming/credits.cpp`, and the letters come from the Jost font (`credits_font.*`, with its own licence).
 
+## Television
+
+T in the grid of TeleFlim asks for flim 0xFFFFFFFF: all the flims of the server, in a random order, without an end. Each one plays once before any plays again.
+
+The server makes a single stream of them (`src/streaming/television.cpp`), so the Mac doesn't know that the flim changed: no connection, no pause. Between two flims, there is a third of a second of black and silence.
+
+The channel is 512x342. Smaller flims play in the middle of the screen, and larger ones aren't on it. The credits show in each flim that has the tags and lasts 17 seconds or more.
+
+Anything that gives images and sound can be on such a stream, without a change on the Mac.
+
 ## On the Mac
 
 **The main loop receives, and draws.** It puts packets in the queue, sends feedback, and draws the packets of the current tick.
@@ -216,6 +226,7 @@ The first versions of TeleFlim and NetSpeed showed too much, by up to 24% on an 
 | 4 | **Done.** More than one packet per tick on average: a Mac II asks for 2000 bytes per tick, instead of 1456 | Better `se30` flims |
 | 5 | **Done.** Fewer packets: the sound of several ticks in one. It saves 7% of an SE | Nothing, but real Macs need it more |
 | | **Done.** A grid of flims, with their posters | Choose what to watch |
+| | **Done.** Credits, and television | Watch without choosing |
 | 6 | Urgent repairs, a delay that adapts | A long delay, without its bad side |
 
 ## To check early

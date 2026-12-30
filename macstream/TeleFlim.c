@@ -83,6 +83,7 @@ typedef struct
 
 typedef struct { long magic; short version, total, first, count; Flim flims[1]; } Catalogue;
 #define kCatalogueHeader 12
+#define kAllFlims 0xFFFFFFFFL		/* as an id: one after the other, for ever */
 #define kMaxFlims 120				/* that we show */
 
 #define kPosterWidth 128
@@ -1119,6 +1120,7 @@ static Flim *flims;
 static short flimCount, chosen;
 
 #define kQuit (-1)
+#define kTelevision (-2)
 
 static void SendList()
 {
@@ -1251,7 +1253,7 @@ static void FrameChosen( short mode )
 static void ShowFooter()
 {
 	long seconds = flims[chosen].ticks/60;
-	StringPtr help = "\pReturn plays, \021Q quits";
+	StringPtr help = "\pReturn plays, T for TV, \021Q quits";
 	Rect r = screen.bounds;
 
 	r.top = r.bottom - kFooter;
@@ -1369,7 +1371,7 @@ static short FlimAt( Point point )
 	return -1;
 }
 
-	/* The number of the flim to play, or kQuit */
+	/* The number of the flim to play, kTelevision or kQuit */
 static short AskFlim( Boolean first )
 {
 	short i, last;
@@ -1403,6 +1405,7 @@ static short AskFlim( Boolean first )
 			else if (typed == 31)	/* the last row may be shorter */
 				Choose( chosen + columns < flimCount || chosen/columns == last ? chosen + columns : flimCount - 1 );
 			else if (typed == '\r' || typed == 3) return chosen;
+			else if (typed == 't' || typed == 'T') return kTelevision;
 			else if (typed >= '0' && typed <= '9') break;
 		}
 			/* The address of another server */
@@ -1415,6 +1418,7 @@ main()
 {
 	short i;
 	Boolean first = TRUE;
+	static Flim television = { kAllFlims, 0, 0, 0, "\pTelevision" };
 
 	MaxApplZone();
 	InitGraf( quickdraw + kThePort );
@@ -1462,9 +1466,11 @@ main()
 			for (i = 0; i < kReads; i++) StartReading( &reads[i] );
 			while ((i = AskFlim( first )) != kQuit)
 			{
-				Play( &flims[i] );
+				Play( i == kTelevision ? &television : &flims[i] );
 				ShowCursor();
-				Summary();
+				if (i != kTelevision) Summary();
+				while (Button()) ;
+				FlushEvents( mDownMask|mUpMask|keyDownMask|autoKeyMask, 0 );	/* the click that ended it isn't for the grid */
 				first = FALSE;
 			}
 			for (i = 0; i < kSends; i++) while (sends[i].ioResult > 0) ShareTime();
