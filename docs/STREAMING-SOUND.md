@@ -144,6 +144,16 @@ The last one is worse for the sound: on a slow link that also loses packets, a r
 
 The `invert` codec isn't used: losing one such packet would leave the whole screen inverted.
 
+## Credits
+
+Like a music channel, the server draws the credits of a flim over its picture: three strips at the bottom left (artist, title, then album, label and year), and a small logo at the top right. They come from the [tags](FORMAT.md) of the flim, and need at least `artist` and `title`.
+
+They show for 8 seconds, twice: 5 seconds after the start, and again until 4 seconds before the end. A short flim shows them once.
+
+The Mac knows nothing about them: they are part of the images it receives. They save bytes overall, because the picture behind the strips no longer has to be sent. Only the opening costs more. Over one minute of Sweet Dreams, at 1,200 bytes per tick, the server sends 3,332 KB with credits and 3,351 KB without, and the picture is slightly more exact.
+
+`flimstreamer --no-credits` leaves them out. The code is in `src/streaming/credits.cpp`, and the letters come from the Jost font (`credits_font.*`, with its own licence).
+
 ## On the Mac
 
 **The main loop receives, and draws.** It puts packets in the queue, sends feedback, and draws the packets of the current tick.

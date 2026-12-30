@@ -1,9 +1,10 @@
 /// flimstreamer — streaming server for .flim files over UDP.
 ///
 /// Usage:
-///   flimstreamer [--port <port>] [--byterate <n>] <file.flim or folder>...
+///   flimstreamer [--port <port>] [--byterate <n>] [--no-credits] <file.flim or folder>...
 ///
 /// --byterate: bytes of sound and picture per tick, instead of what the client asks for.
+/// --no-credits: don't draw the artist and title over the flims that have these tags.
 ///
 /// Offers these flims, and those of the folders, on the given UDP port (default 5004).
 /// Waits for the client to choose one with a HELLO, then stays half a second ahead of what the client plays. See
@@ -12,6 +13,7 @@
 #include "codec_spec.hpp"
 #include "flim.hpp"
 #include "streaming/catalogue.hpp"
+#include "streaming/credits.hpp"
 #include "streaming/flim_source.hpp"
 #include "streaming/protocol.hpp"
 #include "streaming/streaming_session.hpp"
@@ -51,6 +53,7 @@ struct server_config
 {
     uint16_t port = DEFAULT_PORT;
     size_t max_byterate = 0; // 0 = what the client asks for
+    bool credits = true;
     std::vector<std::string> paths;
 };
 
@@ -64,12 +67,15 @@ server_config parse_args(int argc, char **argv)
             config.port = static_cast<uint16_t>(std::stoi(argv[++i]));
         else if (arg == "--byterate" && i + 1 < argc)
             config.max_byterate = static_cast<size_t>(std::stoi(argv[++i]));
+        else if (arg == "--no-credits")
+            config.credits = false;
         else if (!arg.starts_with("-"))
             config.paths.emplace_back(arg);
     }
 
     if (config.paths.empty())
-        throw std::runtime_error("Usage: flimstreamer [--port <port>] [--byterate <n>] <file.flim or folder>...");
+        throw std::runtime_error(
+            "Usage: flimstreamer [--port <port>] [--byterate <n>] [--no-credits] <file.flim or folder>...");
 
     return config;
 }
@@ -110,6 +116,8 @@ void serve_client(const server_config &config, const served_flim &flim, const st
 
     auto codecs = build_codecs(hello, info.width, info.height);
     auto source = make_flim_source(flim.path);
+    if (config.credits)
+        source = add_credits(std::move(source), credits(flim.tags, info.width, info.height, info.total_ticks));
 
     //  What the client asks for, unless we were told otherwise. More than the flim has would be useless
     const size_t wanted = config.max_byterate > 0 ? config.max_byterate : hello.byterate;
