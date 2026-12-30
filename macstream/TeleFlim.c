@@ -988,6 +988,13 @@ static void Forget()
 	for (i = 0; i < kSlots; i++) slots[i].state = kEmpty;
 }
 
+	/* Even if the button is already up: when the Mac is busy, a click can be shorter than a turn of our loop */
+static Boolean Clicked()
+{
+	EventRecord event;
+	return Button() || OSEventAvail( mDownMask, &event );
+}
+
 	/* Until the flim is over, or a click */
 static void Play( Flim *flim )
 {
@@ -1006,6 +1013,7 @@ static void Play( Flim *flim )
 	if (!number) number = TickCount();
 	number++;
 	while (Button()) ;				/* the click that chose the flim */
+	FlushEvents( mDownMask, 0 );
 
 	next = TickCount();
 	if (measuring)
@@ -1034,7 +1042,7 @@ static void Play( Flim *flim )
 		{
 			if (!ShareTime()) return;
 		}
-		else if ((Button() || ended || quiet > kSilence) && !measuring) break;
+		else if ((Clicked() || ended || quiet > kSilence) && !measuring) break;
 
 		if (playing && !startTicks) { startTicks = now; idle = 0; }
 
@@ -1079,7 +1087,7 @@ static void Play( Flim *flim )
 	StopPlaying();
 		/* So that the server knows we are done */
 	for (i = 0; i < 3; i++) SendFeedback( ended ? tick : kStopped );
-	while (ended && TickCount() - stopTicks < kLastImage && !Button()) ;
+	while (ended && TickCount() - stopTicks < kLastImage && !Clicked()) ;
 }
 
 static void Summary()
